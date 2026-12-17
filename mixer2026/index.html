@@ -1,0 +1,436 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Mixer 2026">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#0a1226">
+<link rel="apple-touch-icon" href="icon.png"><link rel="manifest" href="manifest.json"><title>Mixer 2026</title>
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#070d1c;color:#cfe0ff;font-family:-apple-system,Helvetica,Arial,sans-serif;overflow:hidden;touch-action:none}
+#app{display:flex;flex-direction:column;height:100%;padding:6px env(safe-area-inset-right) 6px env(safe-area-inset-left);gap:6px}
+.bar{display:flex;gap:6px;flex-wrap:nowrap;align-items:center}
+.btn{flex:1;min-width:0;padding:10px 4px;border-radius:9px;border:1px solid #3b5a99;background:linear-gradient(#27407a,#162a55);color:#e6efff;font-weight:700;font-size:12px;text-align:center;box-shadow:0 3px 0 #0a1633,inset 0 1px 0 #5d82cc;white-space:nowrap}
+.btn:active,.btn.on{background:linear-gradient(#10224a,#1d3a78);box-shadow:0 1px 0 #0a1633;transform:translateY(2px)}
+.btn.on{border-color:#7fe3ff;color:#bff3ff}.btn.rec{background:linear-gradient(#a02030,#5c1020)}
+#main{flex:1;display:flex;gap:6px;min-height:0}
+.col{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
+.tile{flex:1;min-height:0;border-radius:11px;background:linear-gradient(#1b2f5e,#101d3d);border:1px solid #35528f;box-shadow:0 4px 0 #060c1a,inset 0 1px 0 #4a6cb0,inset 0 0 0 1px #0c1630;position:relative;overflow:hidden}
+.tile canvas{position:absolute;inset:0;width:100%;height:100%}
+#right{flex:1.45;display:flex;flex-direction:column;gap:6px;min-width:0}
+#mixrow{display:flex;gap:6px;flex:1.2;min-height:0}#mixrow .tile{flex:1}
+#status{font-size:12px;padding:5px 8px;background:#0b1530;border:1px solid #243a6b;border-radius:8px;min-height:28px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mtr{height:8px;background:#0a1128;border-radius:4px;overflow:hidden;border:1px solid #243a6b;flex:1}.mtr i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2ee6a6,#f5e04b 75%,#ff4d4d)}
+.chips{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.pads{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.chips .btn,.pads .btn{padding:8px 2px;font-size:11px}
+#help{font-size:12px;color:#9fb8e8;background:#0b1530;border:1px solid #243a6b;border-radius:8px;padding:5px 8px;min-height:36px}
+#seek{flex:3;height:30px}
+.sm{flex:0 0 auto;padding:10px 12px}
+#dlg{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:9}
+#dlg .box{background:#0e1a38;border:1px solid #4a6cb0;border-radius:14px;padding:12px;width:min(560px,92vw);max-height:90vh;overflow:auto}
+#dlg .row{display:flex;gap:6px;margin:6px 0}#dlg .tile{height:96px;flex:1}
+#info{position:fixed;inset:0;background:#000b;display:none;z-index:10;padding:18px;overflow:auto;font-size:15px;line-height:1.5}
+#start{position:fixed;inset:0;background:#070d1c;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px}
+#start h1{margin:0;font-size:34px;color:#7fe3ff}
+a.dl{color:#7fe3ff}
+@media (orientation:portrait){#main{flex-direction:column}#app{overflow:auto}}
+</style></head><body>
+<div id="start"><h1>MIXER 2026</h1><div>Headphones ki zaroorat nahi. Neeche button dabao.</div><div class="btn" style="flex:none;padding:16px 40px;font-size:18px" id="go">START</div><div style="font-size:12px;color:#7d93c4">iPad ko LANDSCAPE (aadha-leta) me rakho.</div></div>
+<div id="app">
+ <div class="bar" id="top"></div>
+ <div id="main"><div class="col" id="c1"></div><div class="col" id="c2"></div><div class="col" id="c3"></div>
+  <div id="right"><div id="mixrow"></div><div id="status"><span id="stx">Taiyar. REC ya FILE dabao.</span><div class="mtr"><i id="mi"></i></div><div class="mtr"><i id="mo"></i></div></div>
+   <div class="chips" id="chips"></div><div class="pads" id="pads"></div><div id="help">Kisi control par ek tap = samjhaayega, double-tap = default.</div></div></div>
+ <div class="bar" id="bot"><div class="btn sm" id="play">PLAY</div><div class="btn sm" id="ab">MIXED</div><input type="range" id="seek" min="0" max="1000" value="0"><div class="btn sm" id="exp">EXPORT WAV</div></div>
+</div>
+<div id="dlg"><div class="box"><div class="row" id="ex1"></div><div class="row" id="ex2"></div><div class="row"><div class="btn" id="tap">TAP TEMPO</div><div class="btn" id="pp">PING-PONG</div><div class="btn" id="exok">OK</div></div></div></div>
+<div id="info"><div id="infot"></div><p><span class="btn" id="infox" style="display:inline-block;padding:12px 30px">BAND</span></p></div>
+<input type="file" id="fin" accept="audio/*,video/*" style="display:none">
+<script id="dspsrc" type="text/plain">/* Mixer 2026 DSP (port of the Android Kotlin code: DelayDsp / DelayPedal / StudioFx). Pure JS, no Web Audio classes, so it runs in an AudioWorklet and in node for tests. */
+(function (G) {
+const PI = Math.PI;
+const EQ_HZ = [80, 250, 1000, 4000, 10000];
+const MAX_FB = 0.85;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const MODES = ["STANDARD", "ANALOG", "TAPE", "WARM", "REVERSE", "+RV", "SHIM", "MOD", "WARP", "GLT"];
+
+function defaults() {
+  return { level: 0.55, feedback: 0.35, timeMs: 450, time2Ms: 700, dual: false, pingPong: false, dry: 1, micDb: 0, outDb: 0,
+    eq: [0, 0, 0, 0, 0], mode: 0, wide: false, carry: true, fxOn: true, twist: false, held: true, level2: 0.5, feedback2: 0.3,
+    modAmt: 0, gate: 0, comp: 0, rev: 0, revSize: 0.7, duck: 0, lowCut: 70 };
+}
+function safe(p) {
+  const q = Object.assign(defaults(), p);
+  q.level = clamp(q.level, 0, 1); q.feedback = clamp(q.feedback, 0, MAX_FB); q.timeMs = clamp(Math.round(q.timeMs), 10, 5000); q.time2Ms = clamp(Math.round(q.time2Ms), 10, 5000);
+  q.dry = clamp(q.dry, 0, 1); q.micDb = clamp(q.micDb, -18, 18); q.lowCut = clamp(q.lowCut, 40, 300); q.outDb = clamp(q.outDb, -12, 9);
+  q.eq = [0, 1, 2, 3, 4].map(i => clamp((q.eq[i] || 0), -12, 12));
+  q.mode = clamp(Math.round(q.mode), 0, 9); q.level2 = clamp(q.level2, 0, 1); q.feedback2 = clamp(q.feedback2, 0, MAX_FB); q.modAmt = clamp(q.modAmt, 0, 1);
+  q.gate = clamp(q.gate, 0, 1); q.comp = clamp(q.comp, 0, 1); q.rev = clamp(q.rev, 0, 1); q.revSize = clamp(q.revSize, 0, 1); q.duck = clamp(q.duck, 0, 1);
+  return q;
+}
+function modeMinMs(m) { return m === 4 ? 300 : m === 6 ? 200 : m === 9 ? 10 : 20; }
+function modeMaxMs(m) { return m === 4 ? 5000 : m === 9 ? 400 : 800; }
+
+class Biquad {
+  constructor() { this.b0 = 1; this.b1 = 0; this.b2 = 0; this.a1 = 0; this.a2 = 0; this.z1 = 0; this.z2 = 0; this.active = false; }
+  set(type, rate, hz, db) {
+    if (Math.abs(db) < 0.05 || hz >= rate * 0.45) { this.active = false; this.z1 = 0; this.z2 = 0; return; }
+    const a = Math.pow(10, db / 40), w = 2 * PI * hz / rate, cw = Math.cos(w), alpha = Math.sin(w) / 2 * Math.SQRT2, sa = 2 * Math.sqrt(a) * alpha;
+    let n0, n1, n2, d0, d1, d2;
+    if (type === 0) { n0 = a * ((a + 1) - (a - 1) * cw + sa); n1 = 2 * a * ((a - 1) - (a + 1) * cw); n2 = a * ((a + 1) - (a - 1) * cw - sa); d0 = (a + 1) + (a - 1) * cw + sa; d1 = -2 * ((a - 1) + (a + 1) * cw); d2 = (a + 1) + (a - 1) * cw - sa; }
+    else if (type === 2) { n0 = a * ((a + 1) + (a - 1) * cw + sa); n1 = -2 * a * ((a - 1) + (a + 1) * cw); n2 = a * ((a + 1) + (a - 1) * cw - sa); d0 = (a + 1) - (a - 1) * cw + sa; d1 = 2 * ((a - 1) - (a + 1) * cw); d2 = (a + 1) - (a - 1) * cw - sa; }
+    else { n0 = 1 + alpha * a; n1 = -2 * cw; n2 = 1 - alpha * a; d0 = 1 + alpha / a; d1 = -2 * cw; d2 = 1 - alpha / a; }
+    this.b0 = n0 / d0; this.b1 = n1 / d0; this.b2 = n2 / d0; this.a1 = d1 / d0; this.a2 = d2 / d0; this.active = true;
+  }
+  run(x) {
+    const y = this.b0 * x + this.z1;
+    this.z1 = this.b1 * x - this.a1 * y + this.z2; this.z2 = this.b2 * x - this.a2 * y;
+    if (Math.abs(this.z1) < 1e-20) this.z1 = 0; if (Math.abs(this.z2) < 1e-20) this.z2 = 0;
+    return y;
+  }
+}
+
+/* ------------------------------------------------ StudioFx */
+class StudioFx {
+  constructor(rate) {
+    this.rate = rate; const coef = ms => 1 - Math.exp(-1 / (rate * ms / 1000)); this.coef = coef;
+    this.gEnv = 0; this.gGain = 1; this.kGAtt = coef(4); this.kGRel = coef(130); this.kGOpen = coef(3); this.kGClose = coef(90);
+    this.cEnv = 0; this.cGain = 1; this.cTarget = 1; this.cCount = 0; this.kCAtt = coef(8); this.kCRel = coef(140); this.kCSmooth = coef(4);
+    this.dEnv = 0; this.kDAtt = coef(8); this.kDRel = coef(320); this.dgSm = 1; this.kDg = coef(15);
+    const len = n44 => Math.max(8, Math.floor(n44 * rate / 44100));
+    const C = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617], A = [556, 441, 341, 225];
+    this.combsL = C.map(n => ({ b: new Float32Array(len(n)), i: 0, s: 0 })); this.combsR = C.map(n => ({ b: new Float32Array(len(n + 23)), i: 0, s: 0 }));
+    this.apsL = A.map(n => ({ b: new Float32Array(len(n)), i: 0 })); this.apsR = A.map(n => ({ b: new Float32Array(len(n + 23)), i: 0 }));
+    this.preBuf = new Float32Array(Math.max(1, Math.floor(rate * 40 / 1000))); this.pw = 0;
+    this.hpXl = 0; this.hpYl = 0; this.hpXr = 0; this.hpYr = 0; this.lpL = 0; this.lpR = 0;
+    this.hpA = 1 / (1 + 2 * PI * 180 / rate); this.lpK = 1 - Math.exp(-2 * PI * 7500 / rate);
+    this.revSm = 0; this.kRev = coef(20); this.revL = 0; this.revR = 0;
+  }
+  pre(x, p, speaker) {
+    let y = x; const a = Math.abs(x);
+    this.gEnv += (a - this.gEnv) * (a > this.gEnv ? this.kGAtt : this.kGRel);
+    let gt = 1;
+    if (p.gate > 0.001) {
+      const thr = Math.pow(10, (-60 + 30 * p.gate) / 20);
+      if (this.gEnv < thr) { const r = this.gEnv / thr; gt = Math.max(0.126, r * Math.sqrt(r)); }
+    }
+    this.gGain += (gt - this.gGain) * (gt > this.gGain ? this.kGOpen : this.kGClose);
+    y *= this.gGain;
+    const c = speaker ? 0 : p.comp;
+    if (c > 0.001) {
+      const ay = Math.abs(y);
+      this.cEnv += (ay - this.cEnv) * (ay > this.cEnv ? this.kCAtt : this.kCRel);
+      if (--this.cCount <= 0) {
+        this.cCount = 16;
+        const thrDb = -12 - 12 * c, ratio = 1.5 + 2.5 * c, thr = Math.pow(10, thrDb / 20), makeup = Math.pow(10, (-thrDb * (1 - 1 / ratio) * 0.3) / 20);
+        this.cTarget = this.cEnv > thr ? Math.exp((1 / ratio - 1) * Math.log(this.cEnv / thr)) * makeup : makeup;
+      }
+    } else if (--this.cCount <= 0) { this.cCount = 16; this.cTarget = 1; }
+    this.cGain += (this.cTarget - this.cGain) * this.kCSmooth;
+    return y * this.cGain;
+  }
+  duckGain(x, p) {
+    const a = Math.abs(x);
+    this.dEnv += (a - this.dEnv) * (a > this.dEnv ? this.kDAtt : this.kDRel);
+    const target = p.duck > 0.001 ? 1 - p.duck * Math.min(1, this.dEnv / 0.1) * 0.65 : 1;
+    this.dgSm += (target - this.dgSm) * this.kDg;
+    return this.dgSm;
+  }
+  reverb(x, p, speaker) {
+    const target = speaker ? p.rev * 0.5 : p.rev;
+    this.revSm += (target - this.revSm) * this.kRev;
+    if (this.revSm < 0.002 && target < 0.002) {
+      if (this.revL !== 0 || this.revR !== 0) { this.revL = 0; this.revR = 0; this.clearReverb(); }
+      return;
+    }
+    const delayed = this.preBuf[this.pw]; this.preBuf[this.pw] = x; if (++this.pw >= this.preBuf.length) this.pw = 0;
+    const inp = delayed * 0.015, fb = 0.70 + 0.28 * p.revSize, damp = 0.40;
+    let l = 0, r = 0;
+    const comb = (c, v) => { const o = c.b[c.i]; c.s = o * (1 - damp) + c.s * damp; if (Math.abs(c.s) < 1e-20) c.s = 0; c.b[c.i] = v + c.s * fb; if (++c.i >= c.b.length) c.i = 0; return o; };
+    const ap = (c, v) => { const bo = c.b[c.i], o = -v + bo; c.b[c.i] = v + bo * 0.5; if (++c.i >= c.b.length) c.i = 0; return o; };
+    for (const c of this.combsL) l += comb(c, inp); for (const c of this.combsR) r += comb(c, inp);
+    for (const a of this.apsL) l = ap(a, l); for (const a of this.apsR) r = ap(a, r);
+    const hl = this.hpA * (this.hpYl + l - this.hpXl); this.hpXl = l; this.hpYl = Math.abs(hl) < 1e-20 ? 0 : hl;
+    const hr = this.hpA * (this.hpYr + r - this.hpXr); this.hpXr = r; this.hpYr = Math.abs(hr) < 1e-20 ? 0 : hr;
+    this.lpL += (this.hpYl - this.lpL) * this.lpK; if (Math.abs(this.lpL) < 1e-20) this.lpL = 0;
+    this.lpR += (this.hpYr - this.lpR) * this.lpK; if (Math.abs(this.lpR) < 1e-20) this.lpR = 0;
+    const g = this.revSm * 1.2; this.revL = this.lpL * g; this.revR = this.lpR * g;
+  }
+  clearReverb() { for (const c of this.combsL.concat(this.combsR)) { c.b.fill(0); c.s = 0; } this.preBuf.fill(0); }
+}
+
+/* ------------------------------------------------ Pedal engine (modes) */
+class Tone { constructor() { this.lp = 0; this.hx = 0; this.hy = 0; }
+  run(x, lpK, hpA) { const h = hpA * (this.hy + x - this.hx); this.hx = x; this.hy = Math.abs(h) < 1e-20 ? 0 : h; this.lp += (this.hy - this.lp) * lpK; if (Math.abs(this.lp) < 1e-20) this.lp = 0; return this.lp; } }
+class PitchShifter {
+  constructor(rate) { this.g = Math.max(64, Math.floor(rate * 0.06)); this.buf = new Float32Array(this.g + 8); this.w = 0; this.p0 = 0; this.p1 = 0.5; }
+  tap(p) { let pos = this.w - (p * this.g + 1); while (pos < 0) pos += this.buf.length; const i0 = Math.floor(pos), f = pos - i0, i1 = i0 + 1 >= this.buf.length ? 0 : i0 + 1; return this.buf[i0] * (1 - f) + this.buf[i1] * f; }
+  run(x, ratio) {
+    this.buf[this.w] = x; const inc = (1 - ratio) / this.g;
+    this.p0 += inc; if (this.p0 >= 1) this.p0 -= 1; else if (this.p0 < 0) this.p0 += 1;
+    this.p1 += inc; if (this.p1 >= 1) this.p1 -= 1; else if (this.p1 < 0) this.p1 += 1;
+    const s0 = Math.sin(PI * this.p0), s1 = Math.sin(PI * this.p1);
+    const y = this.tap(this.p0) * s0 * s0 + this.tap(this.p1) * s1 * s1;
+    if (++this.w >= this.buf.length) this.w = 0; return y;
+  }
+}
+class SmallReverb {
+  constructor(rate) {
+    this.combs = [1116, 1188, 1277, 1356].map(n => ({ b: new Float32Array(Math.max(8, Math.floor(n * rate / 44100))), i: 0, s: 0 }));
+    this.aps = [556, 441].map(n => ({ b: new Float32Array(Math.max(8, Math.floor(n * rate / 44100))), i: 0 }));
+  }
+  run(x) {
+    let s = 0;
+    for (const c of this.combs) { const o = c.b[c.i]; c.s = o * 0.8 + c.s * 0.2; if (Math.abs(c.s) < 1e-20) c.s = 0; c.b[c.i] = x * 0.05 + c.s * 0.84; if (++c.i >= c.b.length) c.i = 0; s += o; }
+    for (const a of this.aps) { const bo = a.b[a.i], o = -s + bo; a.b[a.i] = s + bo * 0.5; if (++a.i >= a.b.length) a.i = 0; s = o; }
+    return s * 1.2;
+  }
+}
+class PedalEngine {
+  constructor(rate) {
+    this.rate = rate; this.outL = 0; this.outR = 0; this.size = rate * 5 + Math.floor(rate / 5);
+    this.a = new Float32Array(this.size); this.b = new Float32Array(this.size); this.w = 0;
+    this.toneA = new Tone(); this.toneB = new Tone(); this.shifter = new PitchShifter(rate); this.shifterB = new PitchShifter(rate); this.reverb = new SmallReverb(rate);
+    this.dCur = -1; this.tw = 0; this.inGain = 1; this.wetGain = 1; this.ph1 = 0; this.ph2 = 0; this.ph3 = 0; this.phW = 0;
+    this.kTime = 1 - Math.exp(-1 / (rate * 0.06)); this.kTw = 1 - Math.exp(-1 / (rate * 0.7)); this.kGain = 1 - Math.exp(-1 / (rate * 0.012)); this.lastMode = -2;
+    this.gStart = [0, 0]; this.gPos = [0, 0]; this.gLen = [0, 0];
+    this.gltCount = 0; this.gltGate = 1; this.gltGateS = 1; this.gltRatio = 1; this.seed = 12345;
+  }
+  rnd() { this.seed = (Math.imul(this.seed, 1103515245) + 12345) | 0; return ((this.seed >>> 8) & 0xFFFF) / 65536; }
+  rd(buf, d) {
+    let pos = this.w - clamp(d, 2, this.size - 3); while (pos < 0) pos += this.size;
+    const i0 = Math.floor(pos), f = pos - i0, i1 = i0 + 1 >= this.size ? 0 : i0 + 1; return buf[i0] * (1 - f) + buf[i1] * f;
+  }
+  lpK(hz) { return 1 - Math.exp(-2 * PI * hz / this.rate); }
+  hpA(hz) { return 1 / (1 + 2 * PI * hz / this.rate); }
+  drive(v, g) { return g <= 1.001 ? v : Math.tanh(v * g) / g; }
+  softLimit(v) { return (v > 1.5 || v < -1.5) ? Math.tanh(v) * 1.5 : v; }
+  onModeChange(mode) { this.a.fill(0); this.b.fill(0); this.toneA.lp = 0; this.toneB.lp = 0; this.dCur = -1; if (mode === 4) { this.gLen[0] = 0; this.gLen[1] = 0; } }
+  step(x, p, fb) {
+    const rate = this.rate, mode = clamp(p.mode, 0, 9);
+    if (mode !== this.lastMode) { this.onModeChange(mode); this.lastMode = mode; }
+    const fxOn = mode === 9 ? p.held : p.fxOn;
+    this.inGain += ((fxOn ? 1 : 0) - this.inGain) * this.kGain;
+    this.wetGain += (((fxOn || p.carry) ? 1 : 0) - this.wetGain) * this.kGain;
+    this.tw += ((p.twist ? 1 : 0) - this.tw) * this.kTw;
+    const ms = clamp(p.timeMs, modeMinMs(mode), modeMaxMs(mode)), dTarget = ms * rate / 1000;
+    if (this.dCur < 0) this.dCur = dTarget;
+    this.dCur += (dTarget - this.dCur) * this.kTime;
+    if (mode === 4) { this.stepReverse(x, p, fb); return; }
+    let lp = 12000, hp = 30, dr = 1, modMs = 0, modHz = 0.5, flutMs = 0, flutHz = 6;
+    switch (mode) {
+      case 1: lp = 3200; hp = 110; dr = 1.6; modMs = 1.1; modHz = 0.45; break;
+      case 2: lp = 5200; hp = 160; dr = 2.0; modMs = 1.8; modHz = 0.7; flutMs = 0.25; flutHz = 7.3; break;
+      case 3: lp = 2300; hp = 70; dr = 1.3; break;
+      case 5: lp = 8500; break; case 6: lp = 7000; break;
+      case 7: lp = 9000; modMs = 3.5; modHz = 0.8; break;
+      case 8: lp = 5500; modMs = 0.8; modHz = 0.3; break;
+      case 9: lp = 8000; break;
+    }
+    if (p.modAmt > 0.01) { modMs += p.modAmt * 5; if (modMs === p.modAmt * 5) modHz = 0.6 + p.modAmt * 1.2; }
+    const kLp = this.lpK(lp), aHp = this.hpA(hp);
+    this.ph1 += 2 * PI * modHz / rate; if (this.ph1 > 2 * PI) this.ph1 -= 2 * PI;
+    this.ph2 += 2 * PI * flutHz / rate; if (this.ph2 > 2 * PI) this.ph2 -= 2 * PI;
+    this.ph3 += 2 * PI * 0.35 / rate; if (this.ph3 > 2 * PI) this.ph3 -= 2 * PI;
+    const mod = (Math.sin(this.ph1) * modMs + Math.sin(this.ph2) * flutMs + Math.sin(this.ph3) * 7 * this.tw) * rate / 1000;
+    const dRead = this.dCur + mod;
+    const ea = this.rd(this.a, dRead), pan = p.pingPong, eb = pan ? this.rd(this.b, dRead) : 0;
+    const fbEff = clamp(fb + (0.9 - fb) * this.tw, 0, 0.93);
+    let ratio = 1;
+    if (mode === 6) ratio = 2;
+    if (mode === 8) { this.phW += 2 * PI * 0.12 / rate; if (this.phW > 2 * PI) this.phW -= 2 * PI; ratio = Math.pow(2, 0.55 * Math.sin(this.phW)); }
+    if (mode === 9) {
+      if (--this.gltCount <= 0) {
+        this.gltCount = Math.max(Math.floor(rate / 40), Math.floor(this.dCur * 0.5));
+        this.gltGate = this.rnd() < 0.7 ? 1 : 0; const r = this.rnd(); this.gltRatio = r < 0.5 ? 1 : r < 0.7 ? 2 : r < 0.85 ? 0.5 : 1.5;
+      }
+      this.gltGateS += (this.gltGate - this.gltGateS) * 0.002; ratio = this.gltRatio;
+    }
+    const pitched = mode === 6 || mode === 8 || mode === 9;
+    const srcA = pan ? eb : ea;
+    let rA = this.drive(this.toneA.run(srcA, kLp, aHp), dr);
+    if (pitched) rA = this.shifter.run(rA, ratio);
+    const fbG = mode === 9 ? 0.5 + fb * 0.42 : fbEff;
+    const xin = x * this.inGain, keep = (fxOn || p.carry) ? 1 : 0;
+    this.a[this.w] = this.softLimit((xin + fbG * rA) * keep);
+    let wl = ea, wr = ea;
+    if (pan) {
+      let rB = this.drive(this.toneB.run(ea, kLp, aHp), dr);
+      if (pitched) rB = this.shifterB.run(rB, ratio);
+      this.b[this.w] = this.softLimit(rB * keep); wr = eb;
+    } else if (p.wide) wr = this.rd(this.a, dRead * 1.13);
+    if (mode === 6) { wl += 0.45 * rA; wr += 0.45 * rA; }
+    if (mode === 9) { wl *= this.gltGateS; wr *= this.gltGateS; }
+    if (mode === 5 || mode === 6) { const rv = this.reverb.run((wl + wr) * 0.5) * (mode === 5 ? 0.9 : 0.5); wl += rv; wr += rv; }
+    this.outL = wl * this.wetGain; this.outR = wr * this.wetGain;
+    if (++this.w >= this.size) this.w = 0;
+  }
+  stepReverse(x, p, fb) {
+    const rate = this.rate, size = this.size;
+    const t = Math.min(Math.floor(clamp(p.timeMs, 300, 5000) * rate / 1000), size - 8);
+    if (this.gLen[0] === 0) { this.gLen[0] = t; this.gLen[1] = t; this.gPos[0] = 0; this.gPos[1] = Math.floor(t / 2); this.gStart[0] = this.w; this.gStart[1] = (this.w - Math.floor(t / 2) + size) % size; }
+    let rv = 0;
+    for (let k = 0; k < 2; k++) {
+      if (this.gPos[k] >= this.gLen[k]) { this.gPos[k] = 0; this.gStart[k] = this.w; this.gLen[k] = t; }
+      let idx = this.gStart[k] - 1 - this.gPos[k]; while (idx < 0) idx += size;
+      const s = Math.sin(PI * this.gPos[k] / this.gLen[k]); rv += this.a[idx] * s * s; this.gPos[k]++;
+    }
+    const fbEff = clamp(fb + (0.9 - fb) * this.tw, 0, 0.9), keep = (p.fxOn || p.carry) ? 1 : 0;
+    this.a[this.w] = this.softLimit((x * this.inGain + fbEff * this.toneA.run(rv, this.lpK(6000), this.hpA(60))) * keep);
+    this.outL = rv * this.wetGain; this.outR = p.pingPong ? rv * this.wetGain * 0.6 : rv * this.wetGain;
+    if (++this.w >= size) this.w = 0;
+  }
+}
+
+/* ------------------------------------------------ Processor */
+class DelayProcessor {
+  constructor(rate, start) {
+    this.rate = rate; this.params = safe(start || {}); this.inPeak = 0; this.outPeak = 0;
+    this.eq = EQ_HZ.map(() => new Biquad()); this.eqSet = null;
+    this.hpX = 0; this.hpY = 0; this.hpHz = 70; this.hpA = 1 / (1 + 2 * PI * 70 / rate);
+    this.limit = 1; this.release = 1 / (rate * 0.12); this.first = true;
+    this.sLevel = 0; this.sFb = 0; this.sDry = 1; this.sMic = 1; this.sOut = 1; this.smooth = 1 - Math.exp(-1 / (rate * 0.02));
+    this.pedal = new PedalEngine(rate); this.pedal2 = new PedalEngine(rate); this.studio = new StudioFx(rate);
+    this.p2 = null; this.p2src = null; this.sLevel2 = 0; this.sFb2 = 0; this.speaker = false;
+  }
+  setParams(p) { this.params = safe(p); if (p.speaker !== undefined) this.speaker = !!p.speaker; }
+  process(input, n, outL, outR) {
+    const p = this.params, rate = this.rate, CEIL = 0.97;
+    if (p.lowCut !== this.hpHz) { this.hpHz = p.lowCut; this.hpA = 1 / (1 + 2 * PI * this.hpHz / rate); }
+    if (p.dual && this.p2src !== p) {
+      this.p2src = p; const m2 = (p.mode === 4 || p.mode === 6) ? 0 : p.mode;
+      this.p2 = Object.assign({}, p, { mode: m2, level: p.level2, feedback: p.feedback2, timeMs: p.time2Ms, pingPong: false, wide: false });
+    }
+    const key = p.eq.join(",");
+    if (key !== this.eqSet) { this.eqSet = key; for (let i = 0; i < 5; i++) this.eq[i].set(i === 0 ? 0 : i === 4 ? 2 : 1, rate, EQ_HZ[i], p.eq[i]); }
+    const tMic = Math.pow(10, p.micDb / 20), tOut = Math.pow(10, p.outDb / 20);
+    if (this.first) { this.first = false; this.sLevel = p.level; this.sFb = p.feedback; this.sDry = p.dry; this.sMic = tMic; this.sOut = tOut; }
+    const st = this.studio; let peakIn = 0, peakOut = 0;
+    for (let i = 0; i < n; i++) {
+      this.sLevel += (p.level - this.sLevel) * this.smooth; this.sFb += (p.feedback - this.sFb) * this.smooth; this.sDry += (p.dry - this.sDry) * this.smooth;
+      this.sMic += (tMic - this.sMic) * this.smooth; this.sOut += (tOut - this.sOut) * this.smooth;
+      let x = input[i]; const ax = Math.abs(x); if (ax > peakIn) peakIn = ax;
+      x *= this.sMic;
+      const hp = this.hpA * (this.hpY + x - this.hpX); this.hpX = x; this.hpY = Math.abs(hp) < 1e-20 ? 0 : hp; x = this.hpY;
+      for (const f of this.eq) if (f.active) x = f.run(x);
+      x = st.pre(x, p, this.speaker);
+      const dg = st.duckGain(x, p);
+      st.reverb(x, p, this.speaker);
+      const rvL = st.revL * dg, rvR = st.revR * dg;
+      this.pedal.step(x, p, this.sFb);
+      let w1L = this.pedal.outL, w1R = this.pedal.outR, left, right;
+      const g = this.sLevel * 1.43 * dg;
+      const voice0 = p.mode === 4 ? x * this.sDry * (1 - clamp((this.sLevel - 0.9) * 10, 0, 1)) : x * this.sDry;
+      if (p.dual) {
+        const q = this.p2; this.sLevel2 += (q.level - this.sLevel2) * this.smooth; this.sFb2 += (q.feedback - this.sFb2) * this.smooth;
+        this.pedal2.step(x, q, this.sFb2); const g2 = this.sLevel2 * 1.43 * dg;
+        w1L = w1L * g + this.pedal2.outL * g2; w1R = w1R * g + this.pedal2.outR * g2; left = voice0 + w1L; right = voice0 + w1R;
+      } else { left = voice0 + w1L * g; right = voice0 + w1R * g; }
+      left += rvL; right += rvR; left *= this.sOut; right *= this.sOut;
+      const pk0 = Math.max(Math.abs(left), Math.abs(right));
+      if (pk0 * this.limit > CEIL) this.limit = CEIL / pk0; else if (this.limit < 1) this.limit = Math.min(1, this.limit + this.release);
+      const l = clamp(left * this.limit, -1, 1), r = clamp(right * this.limit, -1, 1);
+      outL[i] = l; outR[i] = r; const po = Math.max(Math.abs(l), Math.abs(r)); if (po > peakOut) peakOut = po;
+    }
+    this.inPeak = Math.min(1, peakIn); this.outPeak = peakOut;
+  }
+}
+G.MixDsp = { DelayProcessor, safe, defaults, MODES, MAX_FB, EQ_HZ };
+})(typeof globalThis !== "undefined" ? globalThis : this);
+</script>
+<script>
+const DSP=document.getElementById('dspsrc').textContent;(0,eval)(DSP);
+const {DelayProcessor,safe,defaults}=MixDsp;
+const $=id=>document.getElementById(id);
+const WK=DSP+`
+class MixProc extends AudioWorkletProcessor{constructor(){super();this.p=new MixDsp.DelayProcessor(sampleRate,{});this.n=0;this.port.onmessage=e=>this.p.setParams(e.data);this.l=new Float32Array(128);this.r=new Float32Array(128);}
+process(i,o){const x=i[0]&&i[0][0]?i[0][0]:new Float32Array(128);const L=o[0][0],R=o[0][1];this.p.process(x,128,L,R);if(++this.n%8==0)this.port.postMessage([this.p.inPeak,this.p.outPeak]);return true;}}
+registerProcessor('mixproc',MixProc);`;
+/* ---------- state ---------- */
+const S={micDb:0,lowCut:70,gate:0,comp:0,bass:0,warm:0,mid:0,clar:0,air:0,rev:0,size:7,duck:0,fb:3.5,my:10,echo:5.5,master:0,mode:0,time:450,mod:0,pp:false};
+const HINT={micDb:'GAIN: mic/awaaz ki taaqat (dB). Awaaz dabi ho to badhao.',lowCut:'LOW CUT: bhaari gadgadahat/hawa hataata hai. 70-100 theek.',gate:'GATE: awaaz ruke to peeche ka shor band karta hai.',comp:'COMPRESSOR: awaaz barabar karta hai (zyada = dabi hui).',bass:'BASS: gehraai (80 Hz).',warm:'WARMTH: garmi/bhaari pan (250 Hz).',clar:'CLARITY: saaf-pan (4 kHz). Zyada karoge to crisp lagega.',air:'AIR: chamak (10 kHz).',mid:'MID: beech ki awaaz (1 kHz).',rev:'REVERB: gumbad jaisi gunj.',size:'REVERB SIZE: gunj kitni lambi.',duck:'DUCK: gaate waqt echo/reverb dabta hai, ruke to khulta hai.',fb:'FEEDBACK: echo kitni baar dohrega.',my:'MY VOICE: seedhi awaaz ki taaqat.',echo:'ECHO: echo ki taaqat.',master:'MASTER: kul awaaz (dB).',mod:'MODULATE: echo me halka lahraav.',time:'TIME: echo ka gap (ms).'};
+const D={micDb:[-18,18,0,v=>v.toFixed(0)+' dB'],lowCut:[40,300,70,v=>v.toFixed(0)+' Hz'],gate:[0,10,0,v=>v.toFixed(1)],comp:[0,10,0,v=>v.toFixed(1)],bass:[-12,12,0,v=>(v>0?'+':'')+v.toFixed(1)],warm:[-12,12,0,v=>(v>0?'+':'')+v.toFixed(1)],mid:[-12,12,0,v=>(v>0?'+':'')+v.toFixed(1)],clar:[-12,12,0,v=>(v>0?'+':'')+v.toFixed(1)],air:[-12,12,0,v=>(v>0?'+':'')+v.toFixed(1)],rev:[0,10,0,v=>v.toFixed(1)],size:[0,10,7,v=>v.toFixed(1)],duck:[0,10,0,v=>v.toFixed(1)],fb:[0,10,3.5,v=>v.toFixed(1)],my:[0,10,10,v=>v.toFixed(1)],echo:[0,10,5.5,v=>v.toFixed(1)],master:[-12,9,0,v=>(v>0?'+':'')+v.toFixed(0)+' dB'],mod:[0,10,0,v=>v.toFixed(1)],time:[10,2000,450,v=>v.toFixed(0)+' ms']};
+function params(){const s=S;return {micDb:s.micDb,lowCut:s.lowCut,gate:s.gate/10,comp:s.comp/10,eq:[s.bass,s.warm,s.mid,s.clar,s.air],rev:s.rev/10,revSize:s.size/10,duck:s.duck/10,feedback:s.fb/10*0.85,dry:s.my/10,level:s.echo/10,outDb:s.master,mode:s.mode,timeMs:s.time,modAmt:s.mod/10,pingPong:s.pp,wide:s.pp};}
+let node=null;function push(){if(node){const q=params();q.speaker=!!live&&B.spk.classList.contains('on');node.spk=q.speaker;node.port.postMessage(q);}}
+/* ---------- knob+slider tiles ---------- */
+const ctrls={};
+function tile(key,label,accent,mini){const [mn,mx,df,fmt]=D[key];const el=document.createElement('div');el.className='tile';const cv=document.createElement('canvas');el.appendChild(cv);
+ const dpr=Math.min(2,window.devicePixelRatio||1);let W=0,H=0;
+ function draw(){const r=el.getBoundingClientRect();if(!r.width)return;if(W!==r.width|H!==r.height){W=r.width;H=r.height;cv.width=W*dpr;cv.height=H*dpr;}const c=cv.getContext('2d');c.setTransform(dpr,0,0,dpr,0,0);c.clearRect(0,0,W,H);
+  const f=(S[key]-mn)/(mx-mn);c.fillStyle='#cfe0ff';c.font='bold 11px -apple-system,Arial';c.textAlign='left';c.fillText(label,8,15);c.textAlign='right';c.fillStyle=accent;c.fillText(fmt(S[key]),W-8,15);
+  c.strokeStyle='#ffffff10';c.lineWidth=1;for(let x=10;x<W;x+=14){c.beginPath();c.moveTo(x,20);c.lineTo(x,H-4);c.stroke();}
+  const kr=Math.max(8,Math.min((H-46)/2,W*0.22,26)),kx=mini?W-kr-14:W/2,ky=mini?H/2+4:22+kr+2;
+  if(!mini||true){const a0=Math.PI*0.75,a=a0+f*Math.PI*1.5;const g=c.createRadialGradient(kx-kr*.3,ky-kr*.3,2,kx,ky,kr);g.addColorStop(0,'#5d7fc4');g.addColorStop(1,'#16264d');c.beginPath();c.arc(kx,ky,kr,0,7);c.fillStyle=g;c.fill();c.strokeStyle='#8fb0f0';c.lineWidth=1.5;c.stroke();
+   c.beginPath();c.arc(kx,ky,kr+3,a0,a0+f*Math.PI*1.5);c.strokeStyle=accent;c.lineWidth=3;c.stroke();c.beginPath();c.moveTo(kx+Math.cos(a)*kr*.3,ky+Math.sin(a)*kr*.3);c.lineTo(kx+Math.cos(a)*kr*.9,ky+Math.sin(a)*kr*.9);c.strokeStyle='#fff';c.lineWidth=2.5;c.stroke();}
+  const sx0=mini?10:12,sx1=mini?W-kr*2-26:W-12,sy=mini?ky:H-14;c.fillStyle='#050b1a';c.fillRect(sx0,sy-3,sx1-sx0,6);c.fillStyle=accent;c.fillRect(sx0,sy-3,(sx1-sx0)*f,6);
+  const hx=sx0+(sx1-sx0)*f;const hg=c.createLinearGradient(0,sy-9,0,sy+9);hg.addColorStop(0,'#ffffff');hg.addColorStop(1,'#7f9bd6');c.fillStyle=hg;c.beginPath();c.roundRect?c.roundRect(hx-8,sy-9,16,18,4):c.rect(hx-8,sy-9,16,18);c.fill();c.strokeStyle='#223';c.lineWidth=1;c.stroke();
+  el._g={kx,ky,kr,sx0,sx1,sy};}
+ let mode=0,sy0,sv0,sx0p,moved,lastStep=-1,lastTap=0;
+ el.addEventListener('pointerdown',e=>{el.setPointerCapture(e.pointerId);const r=el.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,g=el._g;moved=false;sy0=e.clientY;sx0p=e.clientX;sv0=S[key];
+  if(Math.abs(y-g.sy)<18&&x>=g.sx0-10&&x<=g.sx1+10)mode=2;else if(Math.hypot(x-g.kx,y-g.ky)<g.kr+14)mode=1;else mode=0;if(mode==2)set((x-g.sx0)/(g.sx1-g.sx0));});
+ el.addEventListener('pointermove',e=>{if(!el.hasPointerCapture(e.pointerId))return;const r=el.getBoundingClientRect(),g=el._g;if(Math.abs(e.clientY-sy0)+Math.abs(e.clientX-sx0p)>5)moved=true;
+  if(mode==2)set((e.clientX-r.left-g.sx0)/(g.sx1-g.sx0));else if(mode==1){const d=(sy0-e.clientY)+0.6*(e.clientX-sx0p);set((sv0-mn)/(mx-mn)+d/150);}});
+ el.addEventListener('pointerup',e=>{if(!moved){const now=Date.now();if(now-lastTap<350){S[key]=df;changed();draw();}else{$('help').textContent=label+' - '+HINT[key];}lastTap=now;}});
+ function set(f){f=Math.max(0,Math.min(1,f));let v=mn+f*(mx-mn);const st=(mx-mn)>100?1:(mx-mn)>20?0.5:0.1;v=Math.round(v/st)*st;if(v!==S[key]){S[key]=v;changed();draw();const q=Math.round(f*20);if(q!==lastStep){lastStep=q;buzz(q==0||q==20?20:6);}}}
+ el.redraw=draw;ctrls[key]=el;return el;}
+function buzz(ms){try{navigator.vibrate&&$('vib')&&$('vib').classList.contains('on')&&navigator.vibrate(ms);}catch(e){}}
+function changed(){push();}
+/* ---------- build UI ---------- */
+const COL=[['c1',[['micDb','GAIN','#5fd0ff'],['lowCut','LOW CUT','#5fd0ff'],['gate','GATE','#5fd0ff'],['comp','COMPRESSOR','#5fd0ff']]],['c2',[['bass','BASS','#7fe3a8'],['warm','WARMTH','#7fe3a8'],['clar','CLARITY','#7fe3a8'],['air','AIR','#7fe3a8']]],['c3',[['rev','REVERB','#ffb86b'],['size','REVERB SIZE','#ffb86b'],['duck','DUCK','#ffb86b'],['fb','FEEDBACK','#ffb86b']]]];
+for(const [id,l] of COL)for(const [k,lab,ac] of l)$(id).appendChild(tile(k,lab,ac,false));
+const mix=$('mixrow');{const m=document.createElement('div');m.style.cssText='flex:1;display:flex;flex-direction:column;gap:5px;min-width:0';for(const [k,lab,ac] of [['my','MY VOICE','#ff7ad9'],['echo','ECHO','#ff7ad9'],['master','MASTER','#ff7ad9']])m.appendChild(tile(k,lab,ac,true));mix.appendChild(m);}
+const MODES=MixDsp.MODES;const chips=$('chips');MODES.forEach((n,i)=>{const b=document.createElement('div');b.className='btn'+(i==S.mode?' on':'');b.textContent=n;b.onclick=()=>{S.mode=i;[...chips.children].forEach((c,j)=>c.classList.toggle('on',j==i));push();buzz(12);$('help').textContent='Echo kism: '+n;};chips.appendChild(b);});
+/* pads: own presets (echo only) */
+const PADS=[['NAAT 1',3,340,.5,.38,1],['NAAT 2',2,450,.45,.32,0],['NAAT 3',1,330,.3,.28,0],['NAAT 4',3,520,.6,.5,1],['NAAT 5',5,380,.4,.3,0],['NAAT 6',7,360,.45,.35,1],['NAAT 7',0,300,.4,.3,1],['NAAT 8',6,420,.35,.4,0],['NAAT 9',2,600,.5,.45,1],['NAAT 10',8,480,.4,.35,0],['NAAT 11',3,250,.35,.25,0],['NAAT 12',1,700,.5,.5,1],['NAAT 13',5,320,.5,.4,1],['NAAT 14',0,800,.6,.55,0]];
+const pads=$('pads');PADS.forEach(p=>{const b=document.createElement('div');b.className='btn';b.textContent=p[0];b.onclick=()=>{S.mode=p[1];S.time=p[2];S.echo=p[3]*10;S.fb=p[4]*10;S.pp=!!p[5];[...chips.children].forEach((c,j)=>c.classList.toggle('on',j==S.mode));Object.values(ctrls).forEach(c=>c.redraw());push();buzz(12);$('help').textContent=p[0]+' laga (sirf echo).';};pads.appendChild(b);});
+const PRE={start:{micDb:0,lowCut:70,gate:2,comp:3,bass:0,warm:0,mid:0,clar:0,air:0,rev:2,size:7,duck:0,fb:3.5,my:10,echo:5.5,master:0,mode:3,time:450,mod:0,pp:false},
+ naat:{micDb:0,lowCut:90,gate:4,comp:5.5,bass:-3,warm:-3,mid:0,clar:3,air:1,rev:4.2,size:8.5,duck:5,fb:4.5,my:10,echo:5,master:3,mode:3,time:340,mod:0,pp:true},
+ bolna:{micDb:3,lowCut:100,gate:4,comp:6,bass:-2,warm:0,mid:1,clar:3,air:1,rev:0,size:5,duck:0,fb:0,my:10,echo:0,master:0,mode:0,time:300,mod:0,pp:false}};
+function applyPre(p){Object.assign(S,p);[...chips.children].forEach((c,j)=>c.classList.toggle('on',j==S.mode));Object.values(ctrls).forEach(c=>c.redraw());push();buzz(15);}
+const tb=$('top');const TB=[['REC','rec'],['FILE','file'],['MIC LIVE','live'],['AUTO GAIN','auto'],['NAAT FINAL','naat'],['BOLNA','bolna'],['RESET','reset'],['SPEAKER','spk'],['EXTRA','extra'],['VIB','vib'],['? KAISE','how']];
+const B={};TB.forEach(([t,id])=>{const b=document.createElement('div');b.className='btn';b.textContent=t;b.id=id;tb.appendChild(b);B[id]=b;});
+B.vib.classList.add('on');B.spk.classList.add('on');B.spk.onclick=()=>{B.spk.classList.toggle('on');push();st(B.spk.classList.contains('on')?'SPEAKER mode chalu: bina headphone live mic safe (echo kam, seeti se bachav).':'SPEAKER mode band (sirf headphones ke saath).');};if(!navigator.vibrate){B.vib.style.opacity=.4;B.vib.title='iPad par vibration nahi';}
+B.vib.onclick=()=>{B.vib.classList.toggle('on');if(!navigator.vibrate)$('help').textContent='iPad/iPhone Safari vibration allow nahi karta. Android par chalega.';};
+B.naat.onclick=()=>applyPre(PRE.naat);B.bolna.onclick=()=>applyPre(PRE.bolna);B.reset.onclick=()=>applyPre(PRE.start);
+/* extra dialog */
+$('ex1').appendChild(tile('mid','MID','#7fe3a8'));$('ex1').appendChild(tile('mod','MODULATE','#ffb86b'));$('ex2').appendChild(tile('time','TIME','#ff7ad9'));
+B.extra.onclick=()=>{$('dlg').style.display='flex';Object.values(ctrls).forEach(c=>c.redraw());$('pp').classList.toggle('on',S.pp);};
+$('exok').onclick=()=>$('dlg').style.display='none';$('pp').onclick=()=>{S.pp=!S.pp;$('pp').classList.toggle('on',S.pp);push();};
+let taps=[];$('tap').onclick=()=>{const n=Date.now();if(taps.length&&n-taps[taps.length-1]>3000)taps=[];taps.push(n);taps=taps.slice(-5);if(taps.length>1){S.time=Math.max(10,Math.min(2000,Math.round((taps[taps.length-1]-taps[0])/(taps.length-1))));ctrls.time.redraw();push();}};
+const HOW=`<h2>Mixer 2026 - kaise</h2><p>1. <b>FILE</b> dabao aur apni awaaz/naat file chuno. <b>PLAY</b> dabao. Sliders hilao, awaaz turant badlegi.</p><p>2. <b>REC</b> = apni dry awaaz record karo . Dobara dabao = band.</p><p>3. <b>MIC LIVE</b> = live echo (sirf headphones se, warna seeti bajegi).</p><p>4. <b>NAAT FINAL</b> = taiyaar naat setting. <b>BOLNA</b> = bolne ki awaaz. <b>RESET</b> = shuru ki setting.</p><p>5. Har tile me <b>gol knob</b> (upar-neeche ghumao) aur <b>slider</b> (daaye-baaye) dono ek hi value badalte hain. Ek tap = madad, double-tap = default.</p><p>6. <b>MIXED/ORIGINAL</b> = suno farq. <b>EXPORT WAV</b> = taiyaar file banao.</p><p>Home Screen par lagane ke liye: Safari -> Share -> <b>Add to Home Screen</b>.</p>`;
+B.how.onclick=()=>{$('infot').innerHTML=HOW;$('info').style.display='block';};$('infox').onclick=()=>$('info').style.display='none';
+/* ---------- audio ---------- */
+let ac=null,srcBuf=null,srcNode=null,playing=false,t0=0,off=0,live=null,recorder=null,recChunks=[];
+const st=t=>$('stx').textContent=t;
+let initP=null;function init(){return initP||(initP=init2());}
+async function init2(){ac=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});let ok=false;
+ try{if(!ac.audioWorklet)throw 0;const url=URL.createObjectURL(new Blob([WK],{type:'text/javascript'}));await ac.audioWorklet.addModule(url);
+  node=new AudioWorkletNode(ac,'mixproc',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});node.connect(ac.destination);node.port.onmessage=e=>meter(e.data[0],e.data[1]);ok=true;}catch(e){}
+ if(!ok){const proc=new DelayProcessor(ac.sampleRate,{});const sp=ac.createScriptProcessor(2048,1,2);sp.port={postMessage:d=>proc.setParams(d)};let c=0;
+  sp.onaudioprocess=ev=>{const n=ev.inputBuffer.length;proc.speaker=!!sp.spk;proc.process(ev.inputBuffer.getChannelData(0),n,ev.outputBuffer.getChannelData(0),ev.outputBuffer.getChannelData(1));meter(proc.inPeak,proc.outPeak);};
+  sp.connect(ac.destination);node=sp;}
+ push();}
+function meter(a,b){$('mi').style.width=Math.min(100,a*140)+'%';$('mo').style.width=Math.min(100,b*100)+'%';}
+$('go').onclick=async()=>{$('start').style.display='none';try{await init();await ac.resume();st('Taiyar. FILE dabao ya REC dabao.');}catch(e){st('Audio shuru nahi hua: '+e);}};
+B.file.onclick=()=>$("fin").click();
+$("fin").onchange=async e=>{const f=e.target.files[0];if(!f)return;try{await init();await ac.resume();stopAll();st('File padh raha hoon...');const ab=await f.arrayBuffer();srcBuf=await ac.decodeAudioData(ab);off=0;st('File: '+f.name+'  ('+srcBuf.duration.toFixed(1)+' s). PLAY dabao.');}catch(err){st('File nahi khuli: '+err);}};
+function mono(buf){const n=buf.length,o=new Float32Array(n),ch=buf.numberOfChannels;for(let c=0;c<ch;c++){const d=buf.getChannelData(c);for(let i=0;i<n;i++)o[i]+=d[i]/ch;}return o;}
+function stopAll(){if(srcNode){try{srcNode.onended=null;srcNode.stop();}catch(e){}srcNode=null;}if(playing){off=Math.min(off+(ac.currentTime-t0),srcBuf?srcBuf.duration:0);}playing=false;$('play').textContent='PLAY';}
+let orig=false;
+$('ab').onclick=()=>{orig=!orig;$('ab').textContent=orig?'ORIGINAL':'MIXED';$('ab').classList.toggle('on',orig);if(playing){const o=cur();stopAll();off=o;startPlay();}};
+function cur(){return playing?Math.min(srcBuf.duration,off+(ac.currentTime-t0)):off;}
+function startPlay(){if(!srcBuf)return;if(off>=srcBuf.duration-0.05)off=0;srcNode=ac.createBufferSource();srcNode.buffer=srcBuf;if(orig)srcNode.connect(ac.destination);else srcNode.connect(node);srcNode.start(0,off);t0=ac.currentTime;playing=true;$('play').textContent='STOP';srcNode.onended=()=>{if(playing){playing=false;off=0;$('play').textContent='PLAY';}};}
+$('play').onclick=async()=>{await init();await ac.resume();if(live){st('Pehle MIC LIVE band karo.');return;}if(!srcBuf){st('Pehle FILE ya REC se awaaz lo.');return;}if(playing){stopAll();}else startPlay();};
+setInterval(()=>{if(srcBuf&&playing)$('seek').value=Math.round(cur()/srcBuf.duration*1000);},120);
+$('seek').oninput=e=>{if(!srcBuf)return;const o=e.target.value/1000*srcBuf.duration;const was=playing;if(was)stopAll();off=o;if(was)startPlay();};
+let micStream=null;async function mic(){if(micStream)return micStream;micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});return micStream;}
+B.live.onclick=async()=>{try{await init();await ac.resume();if(live){live.disconnect();live=null;push();B.live.classList.remove('on');st('MIC LIVE band.');return;}stopAll();const s=await mic();live=ac.createMediaStreamSource(s);live.connect(node);B.live.classList.add('on');push();st('MIC LIVE chalu. Speaker se chalao to SPEAKER button ON rakho aur awaaz kam rakho.');}catch(e){st('Mic nahi mila: '+e.name+'. Safari -> Settings -> Mic allow karo.');}};
+B.rec.onclick=async()=>{try{await init();await ac.resume();if(recorder){recorder.stop();return;}stopAll();const s=await mic();const mt=['audio/mp4','audio/webm;codecs=opus','audio/webm'].find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t));recorder=new MediaRecorder(s,mt?{mimeType:mt}:{});recChunks=[];recorder.ondataavailable=e=>e.data.size&&recChunks.push(e.data);
+ recorder.onstop=async()=>{const r=recorder;recorder=null;B.rec.classList.remove('on','rec');B.rec.textContent='REC';try{const ab=await new Blob(recChunks,{type:r.mimeType}).arrayBuffer();srcBuf=await ac.decodeAudioData(ab);off=0;st('Record hua: '+srcBuf.duration.toFixed(1)+' s. PLAY dabao.');}catch(e){st('Record padh nahi saka: '+e);}};recorder.start();B.rec.classList.add('on','rec');B.rec.textContent='STOP REC';st('Record chal raha hai...');}catch(e){st('Mic nahi mila: '+e.name);}};
+B.auto.onclick=()=>{if(!srcBuf){st('Pehle FILE ya REC.');return;}const x=mono(srcBuf);let pk=0;for(let i=0;i<x.length;i++){const a=Math.abs(x[i]);if(a>pk)pk=a;}if(pk<1e-4){st('Awaaz bahut dheemi/khaali.');return;}const db=20*Math.log10(0.5/pk);S.micDb=Math.max(-18,Math.min(18,Math.round(db)));ctrls.micDb.redraw();push();st('AUTO GAIN: peak '+(20*Math.log10(pk)).toFixed(1)+' dB -> GAIN '+S.micDb+' dB');};
+/* export: offline render with same DSP, WAV 16-bit stereo */
+$('exp').onclick=async()=>{if(!srcBuf){st('Pehle FILE ya REC.');return;}const rate=srcBuf.sampleRate,x=mono(srcBuf),total=x.length+rate*4,p=new DelayProcessor(rate,params()),out=new Int16Array(total*2),L=new Float32Array(1024),R=new Float32Array(1024),inb=new Float32Array(1024);
+ for(let pos=0;pos<total;pos+=1024){const n=Math.min(1024,total-pos);for(let i=0;i<n;i++)inb[i]=pos+i<x.length?x[pos+i]:0;p.process(inb,n,L,R);for(let i=0;i<n;i++){out[2*(pos+i)]=Math.max(-1,Math.min(1,L[i]))*32767;out[2*(pos+i)+1]=Math.max(-1,Math.min(1,R[i]))*32767;}if((pos/1024)%200==0){st('Ban rahi hai '+Math.round(pos/total*100)+'%');await new Promise(r=>setTimeout(r,0));}}
+ const h=new DataView(new ArrayBuffer(44));const w=(o,s)=>{for(let i=0;i<s.length;i++)h.setUint8(o+i,s.charCodeAt(i));};w(0,'RIFF');h.setUint32(4,36+out.length*2,true);w(8,'WAVEfmt ');h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,2,true);h.setUint32(24,rate,true);h.setUint32(28,rate*4,true);h.setUint16(32,4,true);h.setUint16(34,16,true);w(36,'data');h.setUint32(40,out.length*2,true);
+ const blob=new Blob([h,out],{type:'audio/wav'}),url=URL.createObjectURL(blob);st('Taiyar! ');const a=document.createElement('a');a.href=url;a.download='Mixer2026.wav';a.className='dl';a.textContent='WAV SAVE KARO (ya dabaake rakho)';$('stx').appendChild(a);};
+addEventListener('resize',()=>Object.values(ctrls).forEach(c=>c.redraw()));setTimeout(()=>Object.values(ctrls).forEach(c=>c.redraw()),50);setTimeout(()=>Object.values(ctrls).forEach(c=>c.redraw()),400);
+</script></body></html>
