@@ -1349,5 +1349,85 @@ const c=document.createElement('style');c.id='a6css';c.textContent=[
 ].join('');
 document.head.appendChild(c);
 })();
+
+
+/* ====== MAIN (Mixer Audacity 1.5): MAIN SCREEN = tumhara chuna Aero Blue layout (sample 5, neeche table nahi): upar menu bar, toolbar, 'Naat Awaaz' + 'Music' track, phir 5 group blocks (13 knob + slider), neeche khali. START dabate hi ye khulta hai. Purani poori screen = 'ALL TOOLS' ====== */
+(function(){
+const g=id=>document.getElementById(id),rkv=g('rkv');if(!rkv)return;
+const topBtn=t=>[...document.querySelectorAll('#top .btn')].find(b=>b.textContent.trim()===t);
+const say=t=>{const e=g('rkst');if(e)e.textContent=t};
+const css=document.createElement('style');css.textContent=[
+'#rkv{gap:0;padding:0;background:#142033;overflow:auto}#rkv>*{order:5}',
+'#mmb{order:1;display:flex;gap:0;background:#1f3250;border-bottom:1px solid #3d5878;flex:none;overflow-x:auto}#mmb .mi{padding:9px 14px;font-size:13px;color:#e6eef8;cursor:pointer;white-space:nowrap}#mmb .mi.on{background:#2f6fb5}',
+'#mtb{order:2;display:flex;align-items:center;gap:5px;padding:8px 8px;background:#1c2d42;border-bottom:1px solid #3d5878;flex:none;flex-wrap:nowrap;overflow-x:auto}',
+'#mtb .btn{padding:10px 9px;min-height:44px;font-size:12.5px;flex:0 0 auto;border-radius:3px;background:#2a4163;border:1px solid #3d5878;color:#e6eef8;box-shadow:none}#mtb .btn.go{background:#2f9ae8;border-color:#2f9ae8;color:#fff}#mtb .btn.on{background:#2f9ae8;border-color:#2f9ae8;color:#fff}#mtb .btn.soon{opacity:.45}#mtb .btn.rc{color:#ff6b6b}#mtb .btn.rc.rec{background:#8a2a2a;color:#fff}#mtb .sp{width:1px;height:30px;background:#3d5878;margin:0 3px}#mtb .mt{margin-left:auto;width:90px;flex:none}',
+'#mtk{order:3;flex:none;background:#0c1622}.mtr{display:flex;border-bottom:1px solid #2b4466;height:66px}.mth{width:150px;flex:none;background:#1c2d42;border-right:1px solid #2b4466;padding:6px 8px;box-sizing:border-box}.mth b{display:block;font-size:12px;color:#e6eef8;margin-bottom:4px}.mth b{display:block}#mtk .mth .btn{display:inline-block!important;width:auto!important;padding:3px 9px!important;min-height:0!important;font-size:11px!important;margin-right:3px;flex:none!important;border-radius:2px;background:#2a4163;border:1px solid #3d5878;color:#e6eef8;box-shadow:none}.mtw{flex:1;position:relative;min-width:0}.mtw canvas{width:100%;height:100%;display:block}#mrl{height:20px;margin-left:150px;background:#1c2d42;border-bottom:1px solid #2b4466;position:relative;font:10px -apple-system,Arial,sans-serif;color:#93a9c3;overflow:hidden}#mrl span{position:absolute;top:4px}',
+'#rkrows{order:4;flex:none!important;display:flex!important;flex-direction:row!important;gap:6px;padding:8px;overflow:visible!important}#rkrows .rkrow{display:contents!important}#rkrows .rkg{flex:var(--n) 1 0;min-width:0}#rkrows .rt{padding:3px 2px 5px}#rkrows .rt svg{width:min(58px,100%)!important;height:auto;margin:1px auto}#rkrows .rt .tt{font-size:9px!important;min-height:22px}#rkrows .rt b{font-size:13px!important}#rkrows .rt input{height:26px!important}#rkrows .rt.mhide{display:none!important}#rkrows .rkg .bn span{font-size:9.5px}',
+'#rkt{order:8;padding:6px 8px;background:#1c2d42;border-top:1px solid #3d5878;margin-top:auto}#rkch{order:9;padding:0 8px 4px}#rkst{order:10;padding:6px 10px}#mdd{position:fixed;z-index:40;background:#1f3250;border:1px solid #3d5878;box-shadow:0 8px 22px #000a;min-width:240px;max-height:70vh;overflow:auto;display:none}#mdd .di{padding:10px 16px;color:#e6eef8;font-size:13px;cursor:pointer}#mdd .di.soon{opacity:.45}#mdd .di small{margin-left:8px;color:#8fb6e8}#mdd .di:hover{background:#2f6fb5}#mdd .dh{padding:6px 12px;font-weight:700;font-size:11px;color:#8fb6e8;background:#142033}'
+].join('');document.head.appendChild(css);
+/* 1 chhupa do: purane top-bar ke buttons ko neeche wali pattee me rakho, naam chhote */
+g('rk_back').textContent='\u25C0 ALL TOOLS';g('rk_back').title='Purani poori Mixer screen (pads, speaker, simple...)';
+/* 2 menu bar */
+const bar=document.createElement('div');bar.id='mmb';const dd=document.createElement('div');dd.id='mdd';document.body.appendChild(dd);
+const click=t=>()=>{const o=topBtn(t);if(o)o.click()};
+const SOON=(n,c)=>[n,0,c];
+const needAudio=()=>{if(typeof srcBuf==='undefined'||!srcBuf){say('Pehle FILE ya REC se awaaz lo.');return false}return true};
+const openEd=()=>{if(!needAudio())return false;g('edit').click();return true};
+const fx=id=>()=>{if(openEd())setTimeout(()=>window.__edFx&&window.__edFx(id),120)};
+const fxMenu=()=>{const L=(window.MixEdit&&MixEdit.FXLIST)||[],out=[];let gp='';L.forEach(f=>{if(f.g!==gp){gp=f.g;out.push(['#'+f.g])}out.push([f.n,fx(f.id)])});return out};
+const M={File:[['Nayi file kholo (FILE)',click('FILE')],['Record (REC)',click('REC')],['Export WAV',()=>{const e=g('exp');if(e)e.click()}],SOON('Export MP3','H1'),SOON('Project save','H3'),SOON('Macros','H7')],
+Edit:[['Editor kholo (cut / copy / paste / trim)',openEd],['Undo (effect lagaya hua)',()=>{const u=g('rk_undo');if(u)u.click()}],SOON('Duplicate','E1'),SOON('Split','E2'),SOON('Labels','E7')],
+Select:[['Select ke liye EDIT kholo',openEd],SOON('Sahi start / end likhkar','D5')],
+View:[['Zoom / Fit ke liye EDIT kholo',openEd],SOON('Zoom to selection','D9'),SOON('Spectrogram','D13')],
+Transport:[['Play / Ruko',()=>g('rk_play').click()],['Stop',()=>{try{stopAll()}catch(e){}}],SOON('Pause','D1'),SOON('Loop play','D2')],
+Tracks:[SOON('Stereo track','F1'),SOON('Multi-track (Music track)','F2'),SOON('Mute / Solo','F3')],
+Generate:[SOON('Tone','I1'),SOON('Noise','I2'),SOON('Silence','I3')],
+Effect:fxMenu,
+Analyze:[SOON('Plot Spectrum','J1'),SOON('Silence Finder','J2'),SOON('Find Clipping','J5')],
+Tools:[SOON('Envelope tool','K1'),SOON('Draw tool','K2'),SOON('Preferences','K4')],
+Help:[['Menu ka matlab',()=>say('Chamakte naam chalte hain. Dhundhle (code ke saath) baad me banenge, jaise H1.')],['? KAISE',click('? KAISE')]]};
+let cur=null;const shut=()=>{dd.style.display='none';bar.querySelectorAll('.mi').forEach(x=>x.classList.remove('on'));cur=null};
+function show(n,el){if(cur===n){shut();return}shut();cur=n;el.classList.add('on');const it=typeof M[n]==='function'?M[n]():M[n];dd.innerHTML='';it.forEach(x=>{const d=document.createElement('div');if(x[0][0]==='#'){d.className='dh';d.textContent=x[0].slice(1);dd.appendChild(d);return}d.className='di'+(x[1]?'':' soon');const sp=document.createElement('span');sp.textContent=x[0];d.appendChild(sp);if(!x[1]){const sm=document.createElement('small');sm.textContent=x[2];d.appendChild(sm)}d.onclick=()=>{shut();if(x[1])x[1]();else say(x[0]+' abhi nahi bana. Ye '+x[2]+' me banega.')};dd.appendChild(d)});const r=el.getBoundingClientRect();dd.style.left=Math.max(4,Math.min(r.left,innerWidth-250))+'px';dd.style.top=r.bottom+2+'px';dd.style.display='block'}
+Object.keys(M).forEach(n=>{const e=document.createElement('span');e.className='mi';e.textContent=n;e.onclick=()=>show(n,e);bar.appendChild(e)});
+document.addEventListener('pointerdown',e=>{if(cur&&!dd.contains(e.target)&&!bar.contains(e.target))shut()},true);
+/* 3 toolbar */
+const tb=document.createElement('div');tb.id='mtb';
+const B=(txt,fn,code,cls)=>{const b=document.createElement('div');b.className='btn'+(fn?'':' soon')+(cls?' '+cls:'');b.textContent=txt;b.onclick=fn||(()=>say(txt+' abhi nahi bana. Ye '+code+' me banega.'));tb.appendChild(b);return b};
+const SP=()=>{const d=document.createElement('div');d.className='sp';tb.appendChild(d)};
+const seek=f=>{const s=g('seek');if(!s||!srcBuf)return;s.value=Math.round(f*1000);s.dispatchEvent(new Event('input'))};
+B('\u23EE',()=>seek(0));const pl=B('\u25B6 Play',()=>g('rk_play').click(),0,'go');B('\u23F8',0,'D1');B('\u25A0 Stop',()=>{try{stopAll()}catch(e){}});const rc=B('\u25CF Record',click('REC'),0,'rc');B('Loop',0,'D2');SP();
+B('Select',()=>say('Select: lehar par hissa chunne ke liye EDIT kholo.'),0,'on');B('Envelope',0,'K1');B('Draw',0,'K2');B('Zoom',openEd);B('Time shift',0,'E5');SP();
+B('Undo',()=>{const u=g('rk_undo');if(u)u.click()});B('Redo',0,'E-redo');
+const mt=g('rkt').querySelector('.mt');if(mt)tb.appendChild(mt);
+const tm=document.createElement('div');tm.id='rk_tm';tm.style.cssText='font:600 17px Consolas,Menlo,monospace;background:#0c1622;border:1px solid #3d5878;padding:8px 10px;flex:none;color:#5cc0f0;white-space:nowrap';tm.textContent='0:00.0';tb.appendChild(tm);
+/* 4 tracks */
+const tk=document.createElement('div');tk.id='mtk';
+tk.innerHTML='<div id="mrl"></div><div class="mtr"><div class="mth"><b>Naat Awaaz</b><span class="btn">Mute</span><span class="btn">Solo</span></div><div class="mtw"><canvas id="mc1"></canvas></div></div><div class="mtr"><div class="mth"><b>Music</b><span class="btn">Mute</span><span class="btn">Solo</span></div><div class="mtw"><canvas id="mc2"></canvas></div></div>';
+rkv.appendChild(bar);rkv.appendChild(tb);rkv.appendChild(tk);
+['Mute','Solo'].forEach(()=>{});tk.querySelectorAll('.mth .btn').forEach(b=>b.onclick=()=>say('Mute / Solo (F3) abhi nahi bana.'));
+/* 5 sirf 13 knob (tumhare layout jaise): baaki popup (...) aur ALL TOOLS me */
+const HIDE=['MODULATE','MY VOICE','MASTER','MID','CLARITY'];
+function tidy(){document.querySelectorAll('#rkrows .rt').forEach(t=>{const n=(t.querySelector('.tt')||{}).textContent||'';t.classList.toggle('mhide',HIDE.includes(n))});document.querySelectorAll('#rkrows .rkg').forEach(gp=>gp.style.setProperty('--n',Math.max(1,gp.querySelectorAll('.rt:not(.mhide)').length)))}
+tidy();setTimeout(tidy,400);
+/* 6 lehar + ruler + playhead */
+const c1=g('mc1'),c2=g('mc2'),rl=g('mrl');let off2=null,lastBuf=null;
+function peaks(){off2=document.createElement('canvas');const W=off2.width=1600,H=off2.height=132,c=off2.getContext('2d');c.fillStyle='#0c1622';c.fillRect(0,0,W,H);c.strokeStyle='#22364f';c.beginPath();c.moveTo(0,H/2);c.lineTo(W,H/2);c.stroke();if(typeof srcBuf==='undefined'||!srcBuf)return;const d=srcBuf.getChannelData(0),n=d.length,st=n/W;c.fillStyle='#4fa3e8';for(let x=0;x<W;x++){let lo=1,hi=-1;const a=Math.floor(x*st),b=Math.min(n,Math.floor((x+1)*st)+1),k=Math.max(1,Math.floor((b-a)/60));for(let i=a;i<b;i+=k){const v=d[i];if(v<lo)lo=v;if(v>hi)hi=v}if(hi<lo)continue;c.fillRect(x,H/2-hi*H*.46,1,Math.max(1,(hi-lo)*H*.46))}}
+const has=()=>typeof srcBuf!=='undefined'&&srcBuf;
+const pos=()=>!has()?0:(playing?cur():off);
+const ft=t=>{const m=Math.floor(t/60);return m+':'+(t-m*60).toFixed(1).padStart(4,'0')};
+function paint(){const W=c1.width=c1.clientWidth||600,H=c1.height=c1.clientHeight||66,c=c1.getContext('2d');if((has()?srcBuf:null)!==lastBuf||!off2){lastBuf=has()?srcBuf:null;peaks()}c.drawImage(off2,0,0,W,H);
+if(!has()){c.fillStyle='#93a9c3';c.font='13px -apple-system,Arial';c.fillText('Awaaz nahi: FILE ya REC dabao.',14,H/2+4)}else{const x=pos()/srcBuf.duration*W;c.fillStyle='#ffd600';c.fillRect(Math.max(0,Math.min(W-2,x)),0,2,H)}
+const W2=c2.width=c2.clientWidth||600,H2=c2.height=c2.clientHeight||66,d2=c2.getContext('2d');d2.fillStyle='#0c1622';d2.fillRect(0,0,W2,H2);d2.strokeStyle='#22364f';d2.beginPath();d2.moveTo(0,H2/2);d2.lineTo(W2,H2/2);d2.stroke();d2.fillStyle='#6f87a8';d2.font='12px -apple-system,Arial';d2.fillText('Music track: multi-track (F2) ke baad. Abhi music EDIT > Auto Duck se milti hai.',14,H2/2+4);
+tm.textContent=ft(has()?pos():0)+(has()?' / '+ft(srcBuf.duration):'');
+if(has()){const dur=srcBuf.duration,step=[.5,1,2,5,10,15,30,60,120].find(v=>v>=dur/8)||300;let h='';for(let t=0;t<=dur;t+=step)h+='<span style="left:'+(t/dur*100)+'%">'+ft(t).replace('.0','')+'</span>';if(rl.dataset.k!==h){rl.innerHTML=h;rl.dataset.k=h}}else rl.innerHTML=''}
+setInterval(()=>{if(rkv.style.display==='flex'){paint();const r=topBtn('REC')||topBtn('STOP');if(window.B&&B.rec)rc.classList.toggle('rec',B.rec.classList.contains('rec'))}},120);
+let sk=false;const seekTo=e=>{const r=c1.getBoundingClientRect();seek(Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)));paint()};
+c1.addEventListener('pointerdown',e=>{sk=true;c1.setPointerCapture(e.pointerId);seekTo(e)});c1.addEventListener('pointermove',e=>{if(sk)seekTo(e)});c1.addEventListener('pointerup',()=>sk=false);
+addEventListener('resize',()=>{if(rkv.style.display==='flex')paint()});
+/* 7 START dabte hi ye main screen */
+let done=false;g('go').addEventListener('click',()=>{if(done)return;done=true;setTimeout(()=>{if(window.__rackOpen)window.__rackOpen();tidy();paint()},350)});
+/* bottom row ke chhote naam */
+const lab={rk_naat:'NAAT',rk_bolna:'BOLNA',rk_reset:'RESET',rk_def:'DEFAULT NAAT',rk_live:'MIC LIVE'};
+})();
 </script>
 </body></html>
