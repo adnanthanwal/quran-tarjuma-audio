@@ -2754,7 +2754,7 @@ tidy(); setTimeout(tidy, 400); setTimeout(tidy, 1500);
 /* project sample rate */
 const initProj = () => { if (typeof ac !== 'undefined' && ac) { const p = U.P; if (!p.audio().length && !p.tracks.length) { p.rate = ac.sampleRate; } U.ensureBus(); return true; } return false; };
 let booted = false;
-g('go').addEventListener('click', () => { if (booted) return; booted = true; const t = setInterval(async () => { if (!initProj()) return; clearInterval(t); setTimeout(async () => { if (window.__rackOpen) window.__rackOpen(); tidy(); U.rebuild(); U.fitProject(); U.needDraw = true; try { const r = await U.hasAutosave(); if (r && r.bytes && r.bytes.length > 2000 && !U.P.audio().length) { if (confirm('Pichla kaam (autosave, ' + new Date(r.t).toLocaleTimeString() + ') mila. Wapas laayein?')) await U.recoverAutosave(); } } catch (e) { } }, 300); }, 120); });
+g('go').addEventListener('click', () => { if (booted) return; booted = true; const t = setInterval(async () => { if (!initProj()) return; clearInterval(t); setTimeout(async () => { tidy(); U.rebuild(); U.fitProject(); U.needDraw = true; try { const r = await U.hasAutosave(); if (r && r.bytes && r.bytes.length > 2000 && !U.P.audio().length) { if (confirm('Pichla kaam (autosave, ' + new Date(r.t).toLocaleTimeString() + ') mila. Wapas laayein?')) await U.recoverAutosave(); } } catch (e) { } }, 300); }, 120); });
 /* purani FILE / REC se aayi awaaz ko bhi project me track bana do */
 let lastSrc = null; setInterval(() => { try { if (typeof srcBuf !== 'undefined' && srcBuf && srcBuf !== lastSrc) { lastSrc = srcBuf; if (!U.own.has(srcBuf) && U.P) { U.own.add(srcBuf); const a = srcBuf, first = !U.P.audio().length; const ch = [a.getChannelData(0).slice()], st = a.numberOfChannels >= 2; if (st) ch.push(a.getChannelData(1).slice()); U.act('Import (purani screen se)', () => { const t = U.P.addTrack({ stereo: st, name: 'Naat Awaaz', rate: a.sampleRate, chain: first }); t.clips.push({ t: 0, ch, name: 'Naat Awaaz' }); U.P.selT = [t.id]; return true; }, true); U.rebuild(); U.fitProject(); say('Awaaz project me track ban gayi.'); } } } catch (e) { } }, 700);
 /* Naat chain wali track purani screen ke PLAY ke saath na bajey: purana play band */
@@ -2766,5 +2766,46 @@ U.on(ev => { if (ev === 'transport' && !U.PL.playing) { /* cursor wahin jahan ru
 window.__proState = () => ({ tracks: U.P.tracks.length, ver: U.ver });
 })();
 
+</script>
+
+<script>
+/* ====== Mixer Audacity 1.8: START = PURANA design (#app). 'NEW DESIGN' button = naya Audacity design, jo ek hi iPad screen me fit (koi scroll nahi), saare knob ek line me ====== */
+(function () {
+const g = id => document.getElementById(id), rkv = g('rkv'); if (!rkv) return;
+const css = document.createElement('style'); css.id = 'fit18'; css.textContent = `
+#app #top #rack{background:linear-gradient(#2f9ae8,#1769b0)!important;border-color:#7cc4ff!important;color:#fff!important;font-weight:700;letter-spacing:.4px}
+#rkv{overflow:hidden!important}
+#mmb{overflow:hidden!important;flex-wrap:wrap}#mmb .mi{padding:6px 9px!important;font-size:13px!important}
+#mtb{flex-wrap:wrap!important;overflow:hidden!important;gap:3px!important;padding:3px 5px!important;row-gap:3px}
+#mtb .tb{min-width:34px!important;height:34px!important;font-size:15px!important;padding:0 5px!important}
+#mtb .sp{height:26px!important;margin:0 2px!important}#mtb .mt2{flex:0 0 100px!important}#mtb .mt2 canvas{width:100px!important}#mtb input[type=range]{width:70px!important}
+#ptk{min-height:60px!important;flex:1 1 0!important}
+#prh{height:22px!important}#prl{height:22px!important}
+#pbt{flex-wrap:wrap!important;overflow:hidden!important;gap:4px 8px!important;padding:3px 6px!important;font-size:11px!important}
+#pbt input,#pbt select{font-size:12px!important;padding:2px 3px!important}#pbt input.ti{width:96px!important}
+#ptime{font-size:18px!important;padding:2px 8px!important}
+#pst{display:block!important;padding:2px 8px!important;font-size:11px!important;min-height:0!important;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rkt{padding:3px 5px!important;gap:4px!important;flex-wrap:nowrap!important;overflow:hidden}
+#rkv .btn{min-height:34px!important;padding:5px 8px!important;font-size:12px!important}
+#rkrows{flex-direction:row!important;flex-wrap:wrap!important;gap:4px!important;padding:3px 4px!important;overflow:hidden!important}
+#rkrows .rkg{flex:var(--n) 1 0!important;min-width:0}
+#rkrows .rkg .bn{padding:2px 4px!important;min-height:0!important}#rkrows .rkg .bn span{display:none!important}#rkrows .rkg .bn b{font-size:10px!important}
+#rkrows .rkg .gt{gap:2px!important;padding:2px!important}
+#rkrows .rt.mhide{display:flex!important}
+#rkrows .rt{padding:1px 1px 2px!important;min-width:0}
+#rkrows .rt .tt{font-size:8px!important;min-height:18px!important;line-height:1.05}
+#rkrows .rt svg{width:min(54px,100%)!important;margin:0 auto!important}
+#rkrows .rt b{font-size:10px!important}
+#rkrows .rt input{height:18px!important;min-height:0!important}
+#rkrows .rt .a4d{top:auto!important;bottom:19px!important;right:0!important;width:16px!important;height:14px!important;padding:0 1px!important;font-size:12px!important;align-items:center!important;justify-content:center!important}
+#rkrows .rt .tt{padding-right:0!important;letter-spacing:-.4px!important;font-size:7px!important;white-space:nowrap!important}
+#rkch{padding:0 5px 2px!important;gap:3px!important;flex-wrap:nowrap!important;overflow:hidden}
+#rkch .btn{padding:4px 7px!important;font-size:11px!important;min-height:30px!important}
+#rkst{padding:2px 8px!important;font-size:11px!important;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:0!important}
+@media (max-width:900px){#rkrows .rkg{flex:1 1 45%!important}#rkrows .rt svg{width:min(52px,100%)!important}#rkch{flex-wrap:wrap!important}#rkt{flex-wrap:wrap!important}}
+`; document.head.appendChild(css);
+const nb = g('rack'); if (nb) { nb.textContent = 'NEW DESIGN'; nb.title = 'Naya Audacity-style design (ek screen me)'; const top = g('top'); if (top) top.insertBefore(nb, top.firstChild); }
+const back = g('rk_back'); if (back) back.textContent = '\u25C0 OLD DESIGN';
+})();
 </script>
 </body></html>
