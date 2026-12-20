@@ -540,10 +540,93 @@ function biquad(x, rate, type, hz, q, gainDb) {
   return biquadRun(x, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
 }
 
+/* ---- C3-C5 helpers (apni math): FFT, linear-phase FIR EQ, LPC, spectrum ---- */
+function fftInPlace(re, im, inv) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = 2 * PI / len * (inv ? 1 : -1), wr = Math.cos(ang), wi = Math.sin(ang), h = len >> 1;
+    for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let k = 0; k < h; k++) { const a = i + k, b = a + h, tr = re[b] * cr - im[b] * ci, ti = re[b] * ci + im[b] * cr; re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti; const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr; } }
+  }
+  if (inv) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+const FIR_N = 16384, FIR_K = 8191, CTXN = 4096;
+/* gainFn(hz) = linear gain -> zero-phase impulse response (FIR_K = 8191 taps, Blackman window; bass me ~2.5 Hz barik) */
+function firKernel(r, gainFn) {
+  const N = FIR_N, re = new Float64Array(N), im = new Float64Array(N);
+  for (let k = 0; k <= N / 2; k++) { const g = gainFn(k * r / N); re[k] = g; if (k > 0 && k < N / 2) re[N - k] = g; }
+  fftInPlace(re, im, true);
+  const h = new Float64Array(FIR_K), c = (FIR_K - 1) / 2, M = c + 1;
+  for (let i = 0; i < FIR_K; i++) { const d = i - c; h[i] = re[(d + N) % N] * (0.42 + 0.5 * Math.cos(PI * d / M) + 0.08 * Math.cos(2 * PI * d / M)); }
+  return h;
+}
+/* FFT overlap-add convolution; output centre-aligned (delay 0) */
+function firApply(x, h) {
+  const n = x.length, K = h.length, c = (K - 1) / 2; let B = Math.min(16384, Math.max(256, n)), F = 1; while (F < B + K - 1) F <<= 1; B = F - K + 1;
+  const hr = new Float64Array(F), hi = new Float64Array(F); hr.set(h); fftInPlace(hr, hi, false);
+  const out = new Float64Array(n + K), br = new Float64Array(F), bi = new Float64Array(F);
+  for (let s = 0; s < n; s += B) {
+    br.fill(0); bi.fill(0); const m = Math.min(B, n - s); for (let i = 0; i < m; i++) br[i] = x[s + i];
+    fftInPlace(br, bi, false);
+    for (let i = 0; i < F; i++) { const a = br[i], b = bi[i]; br[i] = a * hr[i] - b * hi[i]; bi[i] = a * hi[i] + b * hr[i]; }
+    fftInPlace(br, bi, true);
+    const L = m + K - 1; for (let i = 0; i < L; i++) out[s + i] += br[i];
+  }
+  const y = new Float32Array(n); for (let i = 0; i < n; i++) y[i] = out[i + c]; return y;
+}
+/* chuna hissa + context ko filter karo, sirf chuna hissa wapas */
+function eqRun(x, r, p, gainFn) {
+  const L = p.left || [], R = p.right || [], n = x.length, z = new Float32Array(L.length + n + R.length);
+  z.set(L, 0); z.set(x, L.length); z.set(R, L.length + n);
+  return firApply(z, firKernel(r, gainFn)).slice(L.length, L.length + n);
+}
+function eqFinish(id, y) {
+  let m = 0; for (let i = 0; i < y.length; i++) { const a = Math.abs(y[i]); if (a > m) m = a; }
+  let msg = ''; if (m > 0.99) { const g = 0.99 / m; for (let i = 0; i < y.length; i++) y[i] *= g; msg = 'Awaaz ' + (-20 * Math.log10(g)).toFixed(1) + ' dB kam ki (phatne se bachane ko).'; }
+  FX[id].note = msg; return y;
+}
+/* graph ke points saaf karo: [Hz, dB], Hz 20..(rate/2 - 100), dB -40..+30, Hz se sort */
+function cleanPts(pts, r) { return (pts || []).filter(q => q && isFinite(q[0]) && isFinite(q[1])).map(q => [clamp(q[0], 20, Math.min(20000, r / 2 - 100)), clamp(q[1], -40, 30)]).sort((a, b) => a[0] - b[0]); }
+/* do point ke beech cosine narm curve (log-Hz par), baahar flat */
+function curveDb(pts, hz) {
+  const m = pts.length; if (!m) return 0; const l = Math.log2(Math.max(1, hz));
+  if (l <= Math.log2(pts[0][0])) return pts[0][1]; if (l >= Math.log2(pts[m - 1][0])) return pts[m - 1][1];
+  let i = 1; while (Math.log2(pts[i][0]) < l) i++;
+  const l0 = Math.log2(pts[i - 1][0]), l1 = Math.log2(pts[i][0]), t = l1 > l0 ? (l - l0) / (l1 - l0) : 1, s = 0.5 - 0.5 * Math.cos(PI * t);
+  return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * s;
+}
+/* RBJ peaking filter ki asli magnitude (dB) frequency hz par (filter chalaye bina) */
+function peakDb(hz, f0, gDb, q, r) {
+  if (Math.abs(gDb) < 1e-6) return 0; f0 = clamp(f0, 10, r * 0.45); const w0 = 2 * PI * f0 / r, al = Math.sin(w0) / (2 * Math.max(0.05, q)), A = Math.pow(10, gDb / 40), cw = Math.cos(w0);
+  const b0 = 1 + al * A, b1 = -2 * cw, b2 = 1 - al * A, a0 = 1 + al / A, a1 = -2 * cw, a2 = 1 - al / A, w = 2 * PI * clamp(hz, 1, r / 2) / r, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2), dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+  return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+/* Pitch-pattern fill: awaaz (naat / bolna) lagbhag dohrati hai. hist ke aakhri hisse jaisa hissa pehle kahan aaya (lag T, 1 ms..16 ms) normalized correlation se dhundho, phir gap ko usi T peechhe ki awaaz dohrakar bharo. null = awaaz dohrati nahi (shor / khamoshi). */
+function patExtend(hist, n, r) {
+  const m = hist.length, Tmin = Math.max(16, Math.round(r / 1000)), Tmax = Math.min(Math.round(r / 60), Math.floor(m / 2) - 1); if (Tmax <= Tmin + 2) return null;
+  const W = Math.min(Math.round(r * 0.012), m - Tmax - 1); if (W < 32) return null; let best = -2, bT = 0;
+  for (let T = Tmin; T <= Tmax; T++) { let c = 0, e1 = 0, e2 = 0; for (let i = 0; i < W; i++) { const a = hist[m - W + i], b = hist[m - W + i - T]; c += a * b; e1 += a * a; e2 += b * b; } if (e1 < 1e-9) return null; const nc = c / Math.sqrt(e1 * e2 + 1e-12); if (nc > best) { best = nc; bT = T; } }
+  if (best < 0.5) return null; const buf = new Float64Array(m + n); for (let i = 0; i < m; i++) buf[i] = hist[i]; for (let t = 0; t < n; t++) buf[m + t] = buf[m + t - bT]; return { y: buf.subarray(m), T: bT, c: best };
+}
+/* Welch spectrum (Hann, 4096) -> {hz, db} (graph ke liye) */
+function spectrum(x, r, N) {
+  N = N || 4096; const H = N / 2, w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = 0.5 - 0.5 * Math.cos(2 * PI * i / N);
+  const acc = new Float64Array(H + 1), re = new Float64Array(N), im = new Float64Array(N); let blocks = 0;
+  const nb = Math.max(1, Math.floor((x.length - N) / H) + 1), step = Math.max(1, Math.floor(nb / 300));
+  for (let b = 0; b < nb; b += step) { const s = b * H; re.fill(0); im.fill(0); for (let i = 0; i < N && s + i < x.length; i++) re[i] = x[s + i] * w[i]; fftInPlace(re, im, false); for (let k = 0; k <= H; k++) acc[k] += re[k] * re[k] + im[k] * im[k]; blocks++; }
+  const hz = new Float32Array(H + 1), db = new Float32Array(H + 1); for (let k = 0; k <= H; k++) { hz[k] = k * r / N; db[k] = 10 * Math.log10(acc[k] / blocks + 1e-18); }
+  return { hz, db };
+}
+/* effect ko chalane se pehle aas-paas ka context deta hai (Repair / EQ ke liye) */
+function withCtx(id, x, s, e, p) { const f = FX[id], pp = Object.assign({}, p || {}); if (f && f.ctx) { pp.left = x.slice(Math.max(0, s - CTXN), s); pp.right = x.slice(e, Math.min(x.length, e + CTXN)); } return pp; }
+
 const FX = {
   amplify: (x, r, p) => { const g = db2g(p.db), y = new Float32Array(x.length); for (let i = 0; i < x.length; i++) y[i] = clamp(x[i] * g, -1, 1); return y; },
   normalize: (x, r, p) => { const pk = peakOf(x); if (pk < 1e-6) return x.slice(); const g = db2g(p.db) / pk, y = new Float32Array(x.length); for (let i = 0; i < x.length; i++) y[i] = x[i] * g; return y; },
   fadein: (x) => { const n = x.length, y = new Float32Array(n); for (let i = 0; i < n; i++) y[i] = x[i] * (n > 1 ? i / (n - 1) : 1); return y; },
+  /* C6 Adjustable Fade (apni math): gain(t) = shape-wala curve, t = 0..1 chune hisse par. exponent k = 4^(shape/100): shape 0 = seedhi lakeer, + = der se shuru (dheere), - = jaldi shuru. 'soft' (0..100 %) curve ko S-shape (smoothstep) ki taraf milata hai (shuru aur aakhir narm). out=1 ho to ulta (fade out). */
+  fadecurve: (x, r, p) => { const n = x.length, y = new Float32Array(n), k = Math.pow(4, clamp(p.shape, -100, 100) / 100), sf = clamp(p.soft, 0, 100) / 100, out = p.out >= 0.5; for (let i = 0; i < n; i++) { let t = n > 1 ? i / (n - 1) : 1; if (out) t = 1 - t; const a = Math.pow(t, k), s = t * t * (3 - 2 * t); y[i] = x[i] * ((1 - sf) * a + sf * s); } return y; },
   fadeout: (x) => { const n = x.length, y = new Float32Array(n); for (let i = 0; i < n; i++) y[i] = x[i] * (n > 1 ? 1 - i / (n - 1) : 1); return y; },
   reverse: (x) => { const n = x.length, y = new Float32Array(n); for (let i = 0; i < n; i++) y[i] = x[n - 1 - i]; return y; },
   invert: (x) => { const y = new Float32Array(x.length); for (let i = 0; i < x.length; i++) y[i] = -x[i]; return y; },
@@ -620,24 +703,187 @@ const FX = {
     }
     return y;
   },
+  /* B1 Echo: apni math. w[i] = x[i-D] + fb*w[i-D]  (feedback wali delay line), y = x + level*w. Poori goonj sunai de isliye aakhir me poochh (tail) jodi jati hai (jab tak ~-60 dB, max 8 s). */
+  echo: (x, r, p) => {
+    const n = x.length, D = Math.max(1, Math.round(p.time * r / 1000)), fb = clamp(p.fb / 100, 0, 0.9), lv = p.pct / 100;
+    let tail = D; if (fb > 0.001) { const reps = Math.ceil(Math.log(0.001) / Math.log(fb)); tail = Math.min(Math.round(8 * r), D * (reps + 1)); }
+    const m = n + tail, w = new Float32Array(m), y = new Float32Array(m);
+    for (let i = 0; i < m; i++) { const xi = (i - D >= 0 && i - D < n) ? x[i - D] : 0, wi = (i - D >= 0) ? w[i - D] : 0; w[i] = xi + fb * wi; }
+    let pk = 0; for (let i = 0; i < m; i++) { const dry = i < n ? x[i] : 0; y[i] = dry + lv * w[i]; const a = Math.abs(y[i]); if (a > pk) pk = a; }
+    if (pk > 1) { const g = 0.99 / pk; for (let i = 0; i < m; i++) y[i] *= g; }
+    return y;
+  },
+  /* B2 Reverb: Schroeder / Freeverb jaisi saaf tarkeeb (8 damped comb + 4 allpass, delay lengths ki public jaankari, code apna). Room size = gunj ki lambai, Damping = upar ki awaaz kitni jaldi dabe, Reverb % = kitni gunj milani hai. Poochh (tail) jodi jati hai (~-60 dB tak, max 8 s) aur aakhri hisse me narmi se khatam hoti hai. */
+  reverb: (x, r, p) => {
+    const sc = r / 44100, CT = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617].map(v => Math.max(8, Math.round(v * sc))), AT = [556, 441, 341, 225].map(v => Math.max(4, Math.round(v * sc)));
+    const fb = 0.7 + clamp(p.size, 0, 10) / 10 * 0.28, dm = clamp(p.damp, 0, 100) / 100 * 0.5, lv = p.pct / 100, n = x.length;
+    const reps = Math.ceil(Math.log(0.001) / Math.log(fb)), tail = Math.min(Math.round(8 * r), Math.round(reps * 1400 * sc)), m = n + tail;
+    const cb = CT.map(L => ({ b: new Float32Array(L), i: 0, s: 0 })), ap = AT.map(L => ({ b: new Float32Array(L), i: 0 })), w = new Float32Array(m);
+    for (let i = 0; i < m; i++) {
+      const inp = (i < n ? x[i] : 0) * 0.03; let o = 0;
+      for (const c of cb) { const y = c.b[c.i]; c.s = y * (1 - dm) + c.s * dm; c.b[c.i] = inp + c.s * fb; if (++c.i >= c.b.length) c.i = 0; o += y; }
+      for (const a of ap) { const bo = a.b[a.i], y = -o + bo; a.b[a.i] = o + bo * 0.5; if (++a.i >= a.b.length) a.i = 0; o = y; }
+      w[i] = o;
+    }
+    const fl = Math.min(tail, Math.round(0.4 * r)), out = new Float32Array(m); let pk = 0;
+    for (let i = 0; i < m; i++) { let g = 1; if (i >= m - fl) g = (m - i) / fl; out[i] = (i < n ? x[i] : 0) + lv * 3.0 * w[i] * g; const a = Math.abs(out[i]); if (a > pk) pk = a; }
+    if (pk > 1) { const g = 0.99 / pk; for (let i = 0; i < m; i++) out[i] *= g; }
+    return out;
+  },
+  /* B3 Noise Gate (apni math): awaaz ek seema (threshold) se neeche jaye to gate band (awaaz 'Kitna dabana' dB tak kam). Detector = tez peak envelope; khulne se thoda PEHLE hi khul jata hai (lookahead) taaki shuru ka lafz na kate; band hone se pehle Hold ruka rehta hai; hysteresis 3 dB (gate tez tez khul-band na ho). Gain narmi se badalta hai (Attack = khulne ki, Release = band hone ki raftaar). */
+  gate: (x, r, p) => {
+    const n = x.length, y = new Float32Array(n); if (!n) return y;
+    const thr = db2g(p.thr), thrC = thr * db2g(-3), floor = db2g(-Math.abs(p.red));
+    const aT = Math.max(1, p.att * r / 1000), rT = Math.max(1, p.rel * r / 1000), look = Math.round(2 * aT), hold = Math.round(p.hold * r / 1000);
+    const aC = Math.exp(-1 / aT), rC = Math.exp(-1 / rT), dC = Math.exp(-1 / (0.005 * r)), env = new Float32Array(n); let e = 0;
+    for (let i = 0; i < n; i++) { const a = Math.abs(x[i]); e = a > e ? a : e * dC; env[i] = e; }
+    let open = false, hc = 0, g = env[Math.min(n - 1, look)] > thr ? 1 : floor;
+    for (let i = 0; i < n; i++) {
+      const d = env[Math.min(n - 1, i + look)];
+      if (d > thr) { open = true; hc = hold; } else if (open) { if (d < thrC) { if (hc > 0) hc--; else open = false; } else hc = hold; }
+      const t = open ? 1 : floor; g = t > g ? t + (g - t) * aC : t + (g - t) * rC; y[i] = x[i] * g;
+    }
+    return y;
+  },
+  /* B4 Delay (apni math): echo se alag - feedback nahi. Kuch tay nakal (copy), har ek 'Gap' ms aage, har agli nakal pichli se 'Decay %' kam. Saaf alag alag nakal, dhundhli goonj nahi. Asli awaaz poori rehti hai; nakalon ki poochh agle hisse ke upar milti hai (B1 jaisa tail). */
+  delay: (x, r, p) => {
+    const n = x.length, D = Math.max(1, Math.round(p.gap * r / 1000)), K = Math.max(1, Math.round(p.count)), dc = clamp(p.decay / 100, 0, 1), lv = p.lvl / 100, m = n + D * K, y = new Float32Array(m);
+    y.set(x); let g = lv;
+    for (let k = 1; k <= K; k++) { const o = k * D; for (let i = 0; i < n; i++) y[i + o] += g * x[i]; g *= dc; }
+    let pk = 0; for (let i = 0; i < m; i++) { const a = Math.abs(y[i]); if (a > pk) pk = a; }
+    if (pk > 1) { const k2 = 0.99 / pk; for (let i = 0; i < m; i++) y[i] *= k2; }
+    return y;
+  },
+  /* B5 Auto Duck (apni math): x = NAAT ki awaaz (control), p.music = music (alag array, isi sample rate par). Jahan naat bol rahi ho wahan music 'duck' dB dabta hai; bolne se 'fd' ms PEHLE dabna shuru (poori file pehle se maloom hai), bolna band hone ke 'fu' ms me wapas oonchi (cosine narmi). 'pause' ms se chhote gap me music wapas nahi uthta. Nateeja = naat + dabi hui music (mix). */
+  duck: (x, r, p) => {
+    const n = x.length, mus = p.music; if (!n || !mus || !mus.length) return x.slice();
+    const mg = db2g(p.mdb), thr = db2g(p.thr), dg = db2g(-Math.abs(p.duck)), blk = Math.max(1, Math.round(r * 0.01)), nb = Math.ceil(n / blk), act = new Uint8Array(nb);
+    for (let b = 0; b < nb; b++) { let m = 0; const e2 = Math.min(n, (b + 1) * blk); for (let i = b * blk; i < e2; i++) { const a = Math.abs(x[i]); if (a > m) m = a; } act[b] = m > thr ? 1 : 0; }
+    const maxB = Math.round(p.pause / 10); let seen = false;
+    for (let b = 0; b < nb;) { if (act[b]) { seen = true; b++; continue; } let e2 = b; while (e2 < nb && !act[e2]) e2++; if (seen && e2 < nb && e2 - b <= maxB) for (let j = b; j < e2; j++) act[j] = 1; b = e2; }
+    const fd = Math.round(p.fd * r / 1000), fu = Math.round(p.fu * r / 1000), gain = new Float32Array(n).fill(1), sm = t => 0.5 - 0.5 * Math.cos(PI * clamp(t, 0, 1));
+    for (let b = 0; b < nb;) {
+      if (!act[b]) { b++; continue; } let e2 = b; while (e2 < nb && act[e2]) e2++;
+      const s0 = b * blk, e0 = Math.min(n, e2 * blk);
+      for (let i = Math.max(0, s0 - fd); i < Math.min(n, e0 + fu); i++) {
+        let c; if (i < s0) c = 1 - (1 - dg) * sm(fd > 0 ? (i - (s0 - fd)) / fd : 1); else if (i < e0) c = dg; else c = dg + (1 - dg) * sm(fu > 0 ? (i - e0) / fu : 1);
+        if (c < gain[i]) gain[i] = c;
+      }
+      b = e2;
+    }
+    const L = mus.length, loop = p.loop >= 0.5, y = new Float32Array(n); let pk = 0;
+    for (let i = 0; i < n; i++) { const mi = loop ? i % L : i; const mv = mi < L ? mus[mi] : 0; y[i] = x[i] + mg * gain[i] * mv; const a = Math.abs(y[i]); if (a > pk) pk = a; }
+    if (pk > 1) { const k2 = 0.99 / pk; for (let i = 0; i < n; i++) y[i] *= k2; }
+    return y;
+  },
+  /* C1 Click Removal (apni math): click = bahut chhota tez spike. Pehchan: dusra farq e[i] = |x[i-1] - 2x[i] + x[i+1]| (dheemi lehar ka kam, spike ka bahut zyada) us jagah ke aas-paas (+-60 ms) ke aam e se 'thr' guna bada ho. Lage hue sample + 1-2 sample ka kinara chuna jata hai; agar aisa hissa 'width' ms se lamba ho to wo click nahi (asli awaaz / shuruat) - chhoda jata hai. Marammat: chune hisse ke dono taraf ke asli sample se cubic (Hermite) jod. */
+  declick: (x, r, p) => {
+    const n = x.length, y = x.slice(); FX.declick.note = ''; if (n < 16) return y;
+    const e = new Float32Array(n); for (let i = 1; i < n - 1; i++) e[i] = Math.abs(x[i - 1] - 2 * x[i] + x[i + 1]);
+    const pre = new Float64Array(n + 1); for (let i = 0; i < n; i++) pre[i + 1] = pre[i] + e[i];
+    const W = Math.max(8, Math.round(0.06 * r)), maxW = Math.max(1, Math.round(p.width * r / 1000)), thr = p.thr, flag = new Uint8Array(n);
+    for (let i = 1; i < n - 1; i++) {
+      const a = Math.max(0, i - W), b = Math.min(n, i + W + 1), mean = (pre[b] - pre[a]) / (b - a);
+      if (e[i] > thr * mean && e[i] > 0.01) flag[i] = 1;
+    }
+    const f0 = flag.slice(); for (let i = 1; i < n - 1; i++) if (f0[i - 1] || f0[i + 1]) flag[i] = 1; /* 1 sample kinara jodo: 3 barabar sample wale click ka beech wala hissa bhi aa jaye */
+    let cnt = 0;
+    for (let i = 0; i < n;) {
+      if (!flag[i]) { i++; continue; }
+      let j = i; while (j < n && flag[j]) j++;
+      let a = Math.max(2, i), b = Math.min(n - 3, j); /* [a,b) kharab */
+      if (j - i <= maxW + 2 && b > a) {
+        const L0 = x[a - 1], L1 = x[a - 2], R0 = x[b], R1 = x[b + 1], N = b - a + 1, mL = L0 - L1, mR = R1 - R0;
+        for (let k = a; k < b; k++) { const t = (k - (a - 1)) / N, t2 = t * t, t3 = t2 * t; y[k] = (2 * t3 - 3 * t2 + 1) * L0 + (t3 - 2 * t2 + t) * N * mL + (-2 * t3 + 3 * t2) * R0 + (t3 - t2) * N * mR; }
+        cnt++;
+      }
+      i = j;
+    }
+    FX.declick.note = cnt + ' click theek kiye.';
+    return y;
+  },
+  /* C2 Clip Fix (apni math): jab awaaz bahut oonchi record ho to lehar ki chotiyan sapaat kat jati hain (clipping). Pehchan: chune hisse ki sabse oonchi lehar ka 'thr' % ya usse upar lagataar 2+ sample ek hi taraf (+ ya -) = kati hui chotee. Marammat: us chotee ke dono taraf ke theek sample se cubic Hermite curve (dhalan agle / pichle sample se), jo chotee ko gol shakal me upar tak bana deti hai; upar jaane ki hadd 'boost' dB (seema se kitna upar tak). Chotee oonchi ho jati hai, isliye agar 0.99 se upar jaye to poore hisse ki awaaz thodi kam kar di jati hai. Lambi (10 ms+) kati hui patti theek nahi hoti, chhodi jati hai. Poori tarah asli nahi banti, sirf karkash kam karti hai. */
+  clipfix: (x, r, p) => {
+    const n = x.length, y = x.slice(); FX.clipfix.note = ''; if (n < 16) return y;
+    let pk = 0; for (let i = 0; i < n; i++) { const a = Math.abs(x[i]); if (a > pk) pk = a; } if (pk < 1e-4) return y;
+    const lvl = pk * clamp(p.thr, 50, 100) / 100, cap = pk * db2g(clamp(p.boost, 0, 12)), maxRun = Math.max(2, Math.round(0.01 * r)); let cnt = 0;
+    for (let i = 0; i < n;) {
+      const sg = x[i] >= lvl ? 1 : x[i] <= -lvl ? -1 : 0; if (!sg) { i++; continue; }
+      let j = i; while (j < n && sg * x[j] >= lvl) j++;
+      const a = i, b = j; i = j;
+      if (b - a < 2 || b - a > maxRun || a < 2 || b > n - 2) continue;
+      const L0 = x[a - 1], L1 = x[a - 2], R0 = x[b], R1 = x[b + 1], N = b - a + 1, mL = L0 - L1, mR = R1 - R0;
+      for (let k = a; k < b; k++) { const t = (k - (a - 1)) / N, t2 = t * t, t3 = t2 * t; const v = (2 * t3 - 3 * t2 + 1) * L0 + (t3 - 2 * t2 + t) * N * mL + (-2 * t3 + 3 * t2) * R0 + (t3 - t2) * N * mR; y[k] = sg > 0 ? clamp(Math.max(v, x[k]), x[k], cap) : clamp(Math.min(v, x[k]), -cap, x[k]); }
+      cnt++;
+    }
+    let m = 0; if (cnt) for (let i = 0; i < n; i++) { const a = Math.abs(y[i]); if (a > m) m = a; }
+    let msg = cnt + ' kati chotiyan theek ki.'; if (m > 0.99) { const g = 0.99 / m; for (let i = 0; i < n; i++) y[i] *= g; msg += ' Awaaz ' + (-20 * Math.log10(g)).toFixed(1) + ' dB kam ki (phatne se bachane ko).'; }
+    FX.clipfix.note = msg; return y;
+  },
+  /* C3 Repair (apni math, Audacity code nahi): chune hue chhote kharab hisse (jhatka / tut ta gap, kuch ms) ko aas-paas ki awaaz se bharta hai. Naat / bolti awaaz lagbhag dohrati hai, isliye: gap ke BAYEN taraf ki awaaz me dohrane ka fasla T dhundho (normalized correlation), gap ko usi T peechhe ki awaaz dohrakar bharo (forward); DAYEN taraf se bhi ulta (backward); dono ko cosine se milao (shuru me bayen ka zor, aakhir me dayen ka). Agar awaaz dohrati nahi (shor / khamoshi) to dono kinaron ke asli sample se smooth cubic Hermite jod. Aas-paas ka context Editor deta hai (p.left / p.right). Sirf chuna hissa badalta hai; 'maxms' se lamba hissa ya file ke bilkul kinare ka hissa nahi badalta (wajah note me). */
+  repair: (x, r, p) => {
+    const n = x.length, y = x.slice(); FX.repair.note = '';
+    const maxN = Math.max(2, Math.round(p.maxms * r / 1000));
+    if (n < 2) { FX.repair.note = 'Hissa bahut chhota.'; return y; }
+    if (n > maxN) { FX.repair.note = 'Chuna hissa ' + (n * 1000 / r).toFixed(1) + ' ms ka hai, Repair sirf ' + p.maxms + ' ms tak ka hissa jodta hai. Chhota hissa chuno (zoom karke) ya limit badhao.'; return y; }
+    const L = p.left || [], R = p.right || [];
+    if (L.length < 64 || R.length < 64) { FX.repair.note = 'Gap ke dono taraf awaaz chahiye (file ke bilkul shuru / aakhir par repair nahi hota).'; return y; }
+    const C = 1536, lc = Array.from(L.slice(Math.max(0, L.length - C))), rc = Array.from(R.slice(0, C)).reverse(), fw = patExtend(lc, n, r), bw = patExtend(rc, n, r);
+    let how;
+    if (fw && bw) { for (let t = 0; t < n; t++) { const w = 0.5 - 0.5 * Math.cos(PI * (t + 0.5) / n); y[t] = (1 - w) * fw.y[t] + w * bw.y[n - 1 - t]; } how = 'awaaz ke dohrane (pitch ' + Math.round(r / ((fw.T + bw.T) / 2)) + ' Hz) se'; }
+    else { const L0 = lc[lc.length - 1], L1 = lc[lc.length - 2], R0 = rc[rc.length - 1], R1 = rc[rc.length - 2], N = n + 1, mL = L0 - L1, mR = R1 - R0; for (let k = 0; k < n; k++) { const t = (k + 1) / N, t2 = t * t, t3 = t2 * t; y[k] = (2 * t3 - 3 * t2 + 1) * L0 + (t3 - 2 * t2 + t) * N * mL + (-2 * t3 + 3 * t2) * R0 + (t3 - t2) * N * mR; } how = 'smooth jod (awaaz dohrati nahi lagi) se'; }
+    for (let i = 0; i < n; i++) { if (!isFinite(y[i])) y[i] = 0; y[i] = clamp(y[i], -0.99, 0.99); }
+    FX.repair.note = (n * 1000 / r).toFixed(1) + ' ms ka hissa ' + how + ' bhara gaya.'; return y;
+  },
+  /* C4 Filter Curve EQ (apni math): p.pts = [[Hz, dB], ...] graph ke point. Do point ke beech curve cosine se narm (log-frequency par), pehle / aakhri point ke baahar seedhi (flat). Filter = linear-phase FIR (frequency-sampling): har frequency ka gain -> inverse FFT -> Blackman window -> FFT overlap-add convolution. Linear phase = awaaz aage peechhe nahi hoti (delay 0). Aas-paas ka context (p.left / p.right) saath chalta hai taaki chune hisse ke kinare par jhatka na aaye. */
+  curve: (x, r, p) => {
+    const pts = cleanPts(p.pts, r); FX.curve.note = '';
+    if (!pts.length || pts.every(q => Math.abs(q[1]) < 0.01)) { FX.curve.note = 'Curve seedhi (flat) hai, kuch nahi badla.'; return x.slice(); }
+    return eqFinish('curve', eqRun(x, r, p, hz => db2g(curveDb(pts, hz))));
+  },
+  /* C5a Parametric EQ: 3 band, har band = ek 'ghanti' (peaking EQ, RBJ formula ka asli magnitude) jiski jagah Hz, oonchai dB aur chaudai Q tay hai. Teeno ki oonchai (dB) jod di jati hai. Filter linear-phase FIR (C4 jaisa engine). */
+  parametric: (x, r, p) => {
+    FX.parametric.note = ''; const B = [[p.f1, p.g1, p.q1], [p.f2, p.g2, p.q2], [p.f3, p.g3, p.q3]].filter(b => Math.abs(b[1]) >= 0.05);
+    if (!B.length) { FX.parametric.note = 'Teeno band 0 dB par hain, kuch nahi badla.'; return x.slice(); }
+    return eqFinish('parametric', eqRun(x, r, p, hz => db2g(B.reduce((s, b) => s + peakDb(hz, b[0], b[1], b[2], r), 0))));
+  },
+  /* C5b Spectral Edit: ek frequency patti [lo, hi] Hz chuno aur sirf wahi kam / zyada karo (dB). Patti ke kinare 'soft' octave me raised-cosine se narm hote hain (achanak katne se goonj / ringing nahi). Same linear-phase FIR engine. Bahut tang patti (jaise 50 Hz hum ki 10 Hz chaudai) FIR ki seema se poori tarah nahi katti; uske liye Notch behtar. */
+  spectral: (x, r, p) => {
+    FX.spectral.note = ''; let lo = Math.min(p.lo, p.hi), hi = Math.max(p.lo, p.hi); if (Math.abs(p.db) < 0.05) { FX.spectral.note = 'Badlav 0 dB hai, kuch nahi badla.'; return x.slice(); }
+    const ll = Math.log2(Math.max(1, lo)), lh = Math.log2(Math.max(1, hi)), soft = Math.max(0.02, p.soft);
+    return eqFinish('spectral', eqRun(x, r, p, hz => { const l = Math.log2(Math.max(1, hz)); let s; if (l >= ll && l <= lh) s = 1; else { const d = (l < ll ? ll - l : l - lh) / soft; s = d >= 1 ? 0 : 0.5 + 0.5 * Math.cos(PI * d); } return db2g(p.db * s); }));
+  },
 };
 /* Effect table: id, group, label, params, help. UI builds itself from this. */
 const FXLIST = [
   { id: 'amplify', g: 'VOLUME', n: 'Amplify', h: 'Awaaz ka volume badhao / ghatao.', p: [{ k: 'db', n: 'Volume (dB)', min: -30, max: 30, def: 3, step: 0.5 }] },
   { id: 'normalize', g: 'VOLUME', n: 'Normalize', h: 'Sabse oonchi awaaz ko tay level par lao.', p: [{ k: 'db', n: 'Sabse oonchi (dB)', min: -12, max: 0, def: -1, step: 0.5 }] },
   { id: 'limiter', g: 'VOLUME', n: 'Limiter', h: 'Oonchi chotiyan dabao, phatne se bachao.', p: [{ k: 'thr', n: 'Seema (dB)', min: -24, max: 0, def: -3, step: 0.5 }, { k: 'rel', n: 'Release (ms)', min: 10, max: 500, def: 80, step: 5 }] },
+  { id: 'gate', g: 'VOLUME', n: 'Noise Gate', h: 'Khamoshi ka shor (hiss, saans) band karo. Awaaz seema se neeche jaye to gate band. Chune hisse par (kuch na chuno to poori awaaz par).', p: [{ k: 'thr', n: 'Seema (dB): isse neeche band', min: -80, max: -10, def: -45, step: 1 }, { k: 'red', n: 'Kitna dabana (dB)', min: 6, max: 80, def: 30, step: 1 }, { k: 'att', n: 'Khulne ki raftaar Attack (ms)', min: 1, max: 100, def: 5, step: 1 }, { k: 'hold', n: 'Band hone se pehle ruko Hold (ms)', min: 0, max: 1000, def: 100, step: 10 }, { k: 'rel', n: 'Band hone ki raftaar Release (ms)', min: 10, max: 1000, def: 150, step: 10 }] },
+  { id: 'duck', g: 'VOLUME', music: true, n: 'Auto Duck', h: 'Ye track = NAAT ki awaaz. Neeche music chuno: jahan naat bole wahan music apne aap dabti hai, gap me wapas oonchi. Nateeja naat + music ka mix.', p: [{ k: 'duck', n: 'Music kitni dabe (dB)', min: 3, max: 40, def: 15, step: 1 }, { k: 'thr', n: 'Naat ki seema (dB)', min: -60, max: -10, def: -35, step: 1 }, { k: 'fd', n: 'Bolne se pehle dabna shuru (ms)', min: 0, max: 3000, def: 500, step: 50 }, { k: 'fu', n: 'Bolne ke baad wapas oonchi (ms)', min: 0, max: 3000, def: 700, step: 50 }, { k: 'pause', n: 'Itne chhote gap me music na uthe (ms)', min: 0, max: 5000, def: 1000, step: 50 }, { k: 'mdb', n: 'Music ki apni oonchai (dB)', min: -24, max: 6, def: -6, step: 0.5 }, { k: 'loop', n: 'Music chhoti ho to dohrao (1 = haan)', min: 0, max: 1, def: 1, step: 1 }] },
+  { id: 'declick', g: 'SAAF', n: 'Click Removal', h: 'Recording ki chat-chat / tik jaisi chhoti tez awaaz dhundh kar aas-paas ki awaaz se jod deta hai. Chune hisse par (kuch na chuno to poori awaaz par). Asli awaaz nahi chhedta. Click na hataye to Sakhti kam karo; awaaz kharab ho to badhao.', p: [{ k: 'thr', n: 'Sakhti: spike aam se kitne guna bada (kam = zyada click pakde)', min: 3, max: 40, def: 12, step: 1 }, { k: 'width', n: 'Click ki zyada se zyada lambai (ms)', min: 0.1, max: 10, def: 2, step: 0.1 }] },
+  { id: 'clipfix', g: 'SAAF', n: 'Clip Fix', h: 'Bahut oonchi record hui awaaz ki kati (sapaat) chotiyan dobara gol banata hai, karkash kam hoti hai. Chune hisse par (kuch na chuno to poori awaaz par). Poori tarah asli nahi hota. Awaaz thodi kam ho sakti hai. Record karte waqt level kam rakho.', p: [{ k: 'thr', n: 'Kati chotee ki pehchan (% oonchai)', min: 50, max: 100, def: 98, step: 1 }, { k: 'boost', n: 'Chotee kitni oopar tak (dB)', min: 0, max: 12, def: 6, step: 0.5 }] },
+  { id: 'repair', g: 'SAAF', needSel: true, n: 'Repair', h: 'Bahut chhota (kuch millisecond) kharab hissa: jhatka, tut ta hua tukda ya gap. Pehle zoom karke SIRF kharab hissa chuno (lehar par ungli ghasitkar), phir APPLY. Aas-paas ki awaaz se andaza lagakar bharta hai. Lamba hissa nahi bharta.', p: [{ k: 'maxms', n: 'Zyada se zyada lambai (ms)', min: 1, max: 30, def: 10, step: 1 }] },
   { id: 'fadein', g: 'FADE', n: 'Fade In', h: 'Chune hisse me awaaz dheere dheere shuru.', p: [] },
   { id: 'fadeout', g: 'FADE', n: 'Fade Out', h: 'Chune hisse me awaaz dheere dheere khatam.', p: [] },
+  { id: 'fadecurve', g: 'FADE', ui: 'fade', n: 'Adjustable Fade', h: 'Fade ka rasta khud tay karo. Graph ke beech ka peela gola upar / neeche ghasito: neeche = awaaz der se badhegi (dheere), upar = jaldi. Fade In ya Fade Out chuno. Chune hisse par (kuch na chuno to poori awaaz par).', p: [{ k: 'out', n: 'Fade In (0) / Fade Out (1)', min: 0, max: 1, def: 0, step: 1 }, { k: 'shape', n: 'Shakal: minus = jaldi, plus = dheere', min: -100, max: 100, def: 0, step: 1 }, { k: 'soft', n: 'Kinare narm (S-shape %)', min: 0, max: 100, def: 0, step: 1 }] },
+  { id: 'crossfade', g: 'FADE', music: true, musLabel: 'Dusra hissa (B)', n: 'Crossfade', h: 'Do awaaz ko bina jhatke jodo. Ye track (ya chuna hissa) = pehla hissa A. Neeche dusra hissa B chuno (file ya clipboard). A ka aakhir dheere dheere band hota hai aur usi waqt B dheere dheere aata hai; dono overlap me milte hain. Nateeja = A + B ek jurda awaaz (overlap jitni chhoti ho jaati hai).', p: [{ k: 'ov', n: 'Overlap (ms)', min: 20, max: 5000, def: 600, step: 10 }, { k: 'eq', n: 'Fade: seedha (0) / barabar zor (1)', min: 0, max: 1, def: 1, step: 1 }, { k: 'gb', n: 'B ki awaaz (dB)', min: -24, max: 12, def: 0, step: 0.5 }] },
   { id: 'speed', g: 'RAFTAAR', n: 'Change Speed', h: 'Tez ya dheema (pitch bhi badalta hai).', p: [{ k: 'pct', n: 'Raftaar (%)', min: 50, max: 200, def: 100, step: 1 }] },
   { id: 'bastre', g: 'EQ / FILTER', n: 'Bass and Treble', h: 'Neeche aur upar ki awaaz alag alag.', p: [{ k: 'bass', n: 'Bass (dB)', min: -15, max: 15, def: 0, step: 0.5 }, { k: 'treble', n: 'Treble (dB)', min: -15, max: 15, def: 0, step: 0.5 }] },
   { id: 'lowpass', g: 'EQ / FILTER', n: 'Low-Pass', h: 'Is frequency se upar ki awaaz kaato.', p: [{ k: 'hz', n: 'Frequency (Hz)', min: 200, max: 12000, def: 5000, step: 50 }] },
   { id: 'highpass', g: 'EQ / FILTER', n: 'High-Pass', h: 'Is frequency se neeche ki awaaz kaato.', p: [{ k: 'hz', n: 'Frequency (Hz)', min: 20, max: 2000, def: 100, step: 5 }] },
   { id: 'notch', g: 'EQ / FILTER', n: 'Notch', h: 'Ek tang frequency (jaise hum) hatao.', p: [{ k: 'hz', n: 'Frequency (Hz)', min: 40, max: 8000, def: 50, step: 1 }, { k: 'q', n: 'Tangi (Q)', min: 1, max: 30, def: 10, step: 0.5 }] },
   { id: 'shelf', g: 'EQ / FILTER', n: 'Shelf', h: 'Seema ke ek taraf ki saari awaaz badhao / ghatao.', p: [{ k: 'hz', n: 'Seema (Hz)', min: 50, max: 10000, def: 1000, step: 10 }, { k: 'db', n: 'Badlav (dB)', min: -15, max: 15, def: 4, step: 0.5 }, { k: 'high', n: 'Upar (1) / Neeche (0)', min: 0, max: 1, def: 1, step: 1 }] },
+  { id: 'curve', g: 'EQ / FILTER', ui: 'curve', n: 'Filter Curve EQ', h: 'Graph par ungli se curve kheencho: neeche = bhaari awaaz, upar = patli / tez awaaz. Khali jagah par tap = naya point, point pakadkar khiskao, POINT HATAO se hatao. Awaaz ka rang badal jata hai (aage peechhe nahi hoti). Chune hisse par (kuch na chuno to poori awaaz par).', p: [] },
+  { id: 'parametric', g: 'EQ / FILTER', n: 'Parametric EQ', h: '3 band: har band ki jagah (Hz), kitna badhana / ghatana (dB) aur kitni chaudai (Q: bada = tang). Mic ki gunj ya kisi ek tez awaaz ko kam karne ke liye. 0 dB wala band kuch nahi karta. Chune hisse par (kuch na chuno to poori awaaz par).', p: [{ k: 'f1', n: 'Band 1 jagah (Hz)', min: 20, max: 20000, def: 200, step: 1, log: true }, { k: 'g1', n: 'Band 1 badlav (dB)', min: -24, max: 24, def: -3, step: 0.5 }, { k: 'q1', n: 'Band 1 chaudai Q', min: 0.3, max: 10, def: 1.4, step: 0.1 }, { k: 'f2', n: 'Band 2 jagah (Hz)', min: 20, max: 20000, def: 3000, step: 1, log: true }, { k: 'g2', n: 'Band 2 badlav (dB)', min: -24, max: 24, def: 3, step: 0.5 }, { k: 'q2', n: 'Band 2 chaudai Q', min: 0.3, max: 10, def: 1.4, step: 0.1 }, { k: 'f3', n: 'Band 3 jagah (Hz)', min: 20, max: 20000, def: 8000, step: 1, log: true }, { k: 'g3', n: 'Band 3 badlav (dB)', min: -24, max: 24, def: 0, step: 0.5 }, { k: 'q3', n: 'Band 3 chaudai Q', min: 0.3, max: 10, def: 1.4, step: 0.1 }] },
+  { id: 'spectral', g: 'EQ / FILTER', ui: 'spec', n: 'Spectral Edit', h: 'Graph me awaaz ki frequency dikhti hai. Ek patti (Hz se Hz tak) chuno aur sirf wahi kam / zyada karo. Gunj ya ek tez awaaz seedha hatane ke liye. Chune hisse ka graph dikhta hai (kuch na chuno to poori awaaz ka). Bahut tang hum (50 Hz) ke liye Notch behtar.', p: [{ k: 'lo', n: 'Patti shuru (Hz)', min: 20, max: 20000, def: 2000, step: 1, log: true }, { k: 'hi', n: 'Patti khatam (Hz)', min: 20, max: 20000, def: 3000, step: 1, log: true }, { k: 'db', n: 'Badlav (dB): minus = kam', min: -60, max: 20, def: -12, step: 0.5 }, { k: 'soft', n: 'Kinare kitne narm (octave)', min: 0.05, max: 1.5, def: 0.15, step: 0.05 }] },
   { id: 'distort', g: 'AWAAZ BADLO', n: 'Distortion', h: 'Garam, khurdari awaaz.', p: [{ k: 'drive', n: 'Zor', min: 1, max: 20, def: 6, step: 0.5 }, { k: 'mix', n: 'Mix (%)', min: 0, max: 100, def: 100, step: 1 }, { k: 'out', n: 'Volume (dB)', min: -24, max: 6, def: -6, step: 0.5 }] },
   { id: 'tremolo', g: 'AWAAZ BADLO', n: 'Tremolo', h: 'Volume kampkampata hai.', p: [{ k: 'rate', n: 'Raftaar (Hz)', min: 0.5, max: 20, def: 5, step: 0.5 }, { k: 'depth', n: 'Gehrai (%)', min: 0, max: 100, def: 60, step: 1 }] },
   { id: 'phaser', g: 'AWAAZ BADLO', n: 'Phaser', h: 'Ghoomti hui lehar jaisi awaaz.', p: [{ k: 'rate', n: 'Raftaar (Hz)', min: 0.1, max: 5, def: 0.5, step: 0.1 }, { k: 'fb', n: 'Feedback (%)', min: 0, max: 85, def: 40, step: 1 }, { k: 'wet', n: 'Asar (%)', min: 0, max: 100, def: 80, step: 1 }] },
   { id: 'wahwah', g: 'AWAAZ BADLO', n: 'Wahwah', h: 'Wah wah asar.', p: [{ k: 'rate', n: 'Raftaar (Hz)', min: 0.2, max: 5, def: 1.5, step: 0.1 }, { k: 'depth', n: 'Gehrai (%)', min: 10, max: 100, def: 80, step: 1 }, { k: 'res', n: 'Tez (resonance)', min: 1, max: 10, def: 2.5, step: 0.5 }] },
+  { id: 'echo', g: 'GOONJ', n: 'Echo', h: 'Awaaz dohrao, badi jagah ki goonj jaisi. Chune hisse par (kuch na chuno to poori awaaz par). Poori goonj sunai dene ke liye hissa thoda lamba ho jata hai.', p: [{ k: 'pct', n: 'Echo (%)', min: 0, max: 100, def: 40, step: 1 }, { k: 'time', n: 'Kitni der baad (ms)', min: 20, max: 1500, def: 350, step: 10 }, { k: 'fb', n: 'Kitni baar goonje (Feedback %)', min: 0, max: 85, def: 35, step: 1 }] },
+  { id: 'reverb', g: 'GOONJ', n: 'Reverb', h: 'Masjid / kamre jaisi naram gunj. Chune hisse par (kuch na chuno to poori awaaz par). Gunj ki poochh ke liye awaaz thodi lambi ho sakti hai.', p: [{ k: 'pct', n: 'Reverb (%)', min: 0, max: 100, def: 30, step: 1 }, { k: 'size', n: 'Room size (kamra kitna bada)', min: 0, max: 10, def: 6, step: 0.5 }, { k: 'damp', n: 'Naram pan (Damping %)', min: 0, max: 100, def: 40, step: 1 }] },
+  { id: 'delay', g: 'GOONJ', n: 'Delay', h: 'Saaf nakal: awaaz tay gap par kuch baar dohrati hai (echo jaisi dhundhli goonj nahi). Chune hisse par (kuch na chuno to poori awaaz par). Nakalon ke liye awaaz thodi lambi ho sakti hai.', p: [{ k: 'gap', n: 'Nakal kitni der baad (ms)', min: 10, max: 2000, def: 250, step: 10 }, { k: 'count', n: 'Kitni nakal', min: 1, max: 16, def: 4, step: 1 }, { k: 'decay', n: 'Har agli nakal kitni rahe (%)', min: 10, max: 100, def: 55, step: 1 }, { k: 'lvl', n: 'Pehli nakal ki oonchai (%)', min: 5, max: 100, def: 60, step: 1 }] },
   { id: 'reverse', g: 'KHAAS', n: 'Reverse', h: 'Chuna hissa ulta chalao.', p: [] },
   { id: 'invert', g: 'KHAAS', n: 'Invert', h: 'Lehar ulti (sunai nahi deta).', p: [] },
   { id: 'repeat', g: 'KHAAS', n: 'Repeat', h: 'Chune hisse ko kai baar dohrao.', p: [{ k: 'times', n: 'Kitni baar aur', min: 1, max: 20, def: 1, step: 1 }] },
@@ -667,21 +913,39 @@ class Editor {
   silence() { if (!this.hasSel()) return false; this._push(); const y = this.x.slice(); y.fill(0, this.a, this.b); this.x = y; return true; }
   /* apply effect id with params p to the selection (or the whole voice when nothing is selected) */
   apply(id, p) {
-    const f = FX[id]; if (!f) return false; const [s, e] = this.range(); if (e - s < 2) return false;
-    this._push(); const seg = f(this.x.slice(s, e), this.rate, p || {}), y = new Float32Array(this.n - (e - s) + seg.length);
+    const f = FX[id]; if (!f) return false; if (f.needSel && !this.hasSel()) return false; const [s, e] = this.range(); if (e - s < 2) return false;
+    this._push(); const seg = f(this.x.slice(s, e), this.rate, withCtx(id, this.x, s, e, p));
+    if (f.tail && seg.length > e - s) { /* goonj ki poochh agle hisse ke upar milti hai (khaali jagah nahi daali jati); file ke aakhir me ho to file lambi ho jati hai */
+      const tl = seg.length - (e - s), nn = Math.max(this.n, e + tl), y = new Float32Array(nn); y.set(this.x); y.set(seg.subarray(0, e - s), s);
+      for (let j = 0; j < tl; j++) y[e + j] = clamp(y[e + j] + seg[e - s + j], -1, 1);
+      this.x = y; if (this.hasSel()) { this.b = e; } else { this.a = this.b = 0; } this.cur = Math.min(this.cur, this.n); return true;
+    }
+    const y = new Float32Array(this.n - (e - s) + seg.length);
     y.set(this.x.subarray(0, s)); y.set(seg, s); y.set(this.x.subarray(e), s + seg.length); this.x = y;
     if (this.hasSel()) { this.b = s + seg.length; } else { this.a = this.b = 0; } this.cur = Math.min(this.cur, this.n); return true;
   }
 }
-G.MixEdit = { FX, FXLIST, Editor, peakOf };
+/* C7 Crossfade (apni math): x = A, p.music = B. Overlap me A ka gain ga(t), B ka gb(t), t = 0..1. eq=1 -> barabar zor: ga = cos(t*pi/2), gb = sin(t*pi/2) (ga^2 + gb^2 = 1, jod par awaaz ka zor nahi giraata); eq=0 -> seedha: ga = 1 - t, gb = t (ga + gb = 1, jab dono ek jaisi awaaz ho). Lambai = A + B - overlap. */
+FX.crossfade = (x, r, p) => {
+  const la = x.length, B = p.music; if (!la || !B || !B.length) return x.slice();
+  const lb = B.length, ov = Math.max(1, Math.min(la, lb, Math.round((p.ov == null ? 600 : p.ov) * r / 1000))), gB = db2g(p.gb || 0), eqp = (p.eq == null ? 1 : p.eq) >= 0.5, n = la + lb - ov, y = new Float32Array(n);
+  for (let i = 0; i < la - ov; i++) y[i] = x[i];
+  for (let i = 0; i < ov; i++) { const t = (i + 0.5) / ov, ga = eqp ? Math.cos(t * PI / 2) : 1 - t, gb = eqp ? Math.sin(t * PI / 2) : t; y[la - ov + i] = x[la - ov + i] * ga + B[i] * gB * gb; }
+  for (let i = ov; i < lb; i++) y[la - ov + i] = B[i] * gB;
+  let pk = 0; for (let i = 0; i < n; i++) { const a = Math.abs(y[i]); if (a > pk) pk = a; } if (pk > 1) { const g = 1 / pk; for (let i = 0; i < n; i++) y[i] *= g; }
+  return y;
+};
+FX.echo.tail = true; FX.reverb.tail = true; FX.delay.tail = true;
+FX.repair.ctx = true; FX.repair.needSel = true; FX.curve.ctx = true; FX.parametric.ctx = true; FX.spectral.ctx = true; /* in effects ko aas-paas ka context chahiye */
+G.MixEdit = { FX, FXLIST, Editor, peakOf, withCtx, spectrum, cleanPts, curveDb, peakDb, firKernel, firApply };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 </script>
 <script>
-/* ====== Mixer 2026 EDITOR (Quran1.4.14): waveform, select, cut / copy / paste / trim / silence, undo, 20 effects ====== */
+/* ====== Mixer 2026 EDITOR (Quran1.4.14): waveform, select, cut / copy / paste / trim / silence, undo, 30 effects (C6 Adjustable Fade, C3 Repair, C4 Filter Curve EQ, C5 Parametric + Spectral Edit, C2 Clip Fix, C1 Click Removal, B3 Noise Gate, B4 Delay, B5 Auto Duck) ====== */
 (function () {
 const E = window.MixEdit, $ = id => document.getElementById(id);
-let ed = null, vs = 0, vl = 1, mip = null, MB = 256, playSrc = null, playT0 = 0, playFrom = 0, playTo = 0, raf = 0, curFx = null, fxVals = {}, grp = 'VOLUME', drag = null, pts = new Map(), pinch0 = null;
+let ed = null, vs = 0, vl = 1, mip = null, MB = 256, playSrc = null, playT0 = 0, playFrom = 0, playTo = 0, raf = 0, curFx = null, gRedraw = null, musicArr = null, musName = '', fxVals = {}, grp = 'VOLUME', drag = null, pts = new Map(), pinch0 = null;
 const root = document.createElement('div'); root.id = 'edv';
 root.innerHTML = `<div class="bar"><div class="btn" id="ed_done" style="flex:1.3;background:linear-gradient(#0aa860,#06703f);border-color:#2ee68a;color:#021">&#9664; MIXER (DONE)</div><div class="btn" id="ed_un">&#8630; UNDO</div><div class="btn" id="ed_re">&#8631; REDO</div><div class="btn" id="ed_all">SELECT ALL</div></div>
 <div id="ed_main"><div id="ed_l"><div class="tile" id="ed_rw"><canvas id="ed_ruler"></canvas></div>
@@ -761,34 +1025,329 @@ $('ed_del').onclick = need(() => ed.del()); $('ed_trim').onclick = need(() => ed
 $('ed_un').onclick = () => { stopPlay(); if (ed.doUndo()) changed(); else st('Undo ke liye kuch nahi.'); };
 $('ed_re').onclick = () => { stopPlay(); if (ed.doRedo()) changed(); else st('Redo ke liye kuch nahi.'); };
 /* ---- play ---- */
+function edAn() { if (!window.__an || window.__an.context !== ac) { const n = ac.createAnalyser(); n.fftSize = 1024; n.connect(ac.destination); window.__an = n; } return window.__an; }
 function playPos() { return Math.min(playTo, playFrom + (ac.currentTime - playT0) * ed.rate); }
 function stopPlay() { if (playSrc) { try { playSrc.onended = null; playSrc.stop(); } catch (e) { } playSrc = null; cancelAnimationFrame(raf); } draw(); }
-function playArr(x, from, to) { const b = ac.createBuffer(1, x.length, ed.rate); b.copyToChannel(x, 0); const s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); playFrom = from; playTo = to; playT0 = ac.currentTime; s.onended = () => { if (playSrc === s) { ed.cur = ed.hasSel() ? ed.a : Math.min(ed.n, Math.round(playTo)); playSrc = null; cancelAnimationFrame(raf); draw(); } }; playSrc = s; s.start(); const tick = () => { if (!playSrc) return; const cx = s2px(playPos()); if (cx > cv.clientWidth * .95 && vl < ed.n) { vs = Math.min(ed.n - vl, playPos() - vl * .1); } draw(); raf = requestAnimationFrame(tick); }; tick(); }
+function playArr(x, from, to) { const b = ac.createBuffer(1, x.length, ed.rate); b.copyToChannel(x, 0); const s = ac.createBufferSource(); s.buffer = b; s.connect(edAn()); playFrom = from; playTo = to; playT0 = ac.currentTime; s.onended = () => { if (playSrc === s) { ed.cur = ed.hasSel() ? ed.a : Math.min(ed.n, Math.round(playTo)); playSrc = null; cancelAnimationFrame(raf); draw(); } }; playSrc = s; s.start(); const tick = () => { if (!playSrc) return; const cx = s2px(playPos()); if (cx > cv.clientWidth * .95 && vl < ed.n) { vs = Math.min(ed.n - vl, playPos() - vl * .1); } draw(); raf = requestAnimationFrame(tick); }; tick(); }
 $('ed_play').onclick = async () => { await init(); await ac.resume(); if (playSrc) { ed.cur = Math.round(playPos()); stopPlay(); return; } const s = ed.hasSel() ? ed.a : Math.min(ed.cur, ed.n - 1), e = ed.hasSel() ? ed.b : ed.n; if (e - s < 2) return; playArr(ed.x.slice(s, e), s, e); };
 $('ed_stop').onclick = () => { stopPlay(); };
 /* ---- effects ---- */
-function buildGroups() { const gs = [...new Set(E.FXLIST.map(f => f.g))], bar = $('ed_groups'); bar.innerHTML = ''; gs.forEach(g => { const b = document.createElement('div'); b.className = 'btn' + (g === grp ? ' on' : ''); b.textContent = g; b.onclick = () => { grp = g; curFx = null; buildGroups(); }; bar.appendChild(b); });
-  const ch = $('ed_chips'); ch.innerHTML = ''; E.FXLIST.filter(f => f.g === grp).forEach(f => { const b = document.createElement('div'); b.className = 'btn' + (curFx === f ? ' on' : ''); b.textContent = f.n; b.onclick = () => { curFx = f; fxVals = {}; f.p.forEach(p => fxVals[p.k] = p.def); buildGroups(); }; ch.appendChild(b); });
+/* ---- C4 / C5: graph UI (curve + spectrum) ---- */
+const CURVE_DEF = [[60, 0], [250, 0], [1000, 0], [4000, 0], [12000, 0]];
+const CURVE_PRE = [['FLAT', CURVE_DEF], ['SAAF AWAAZ', [[60, -9], [120, -3], [300, 0], [3000, 3], [8000, 0], [14000, -3]]], ['BASS +', [[60, 6], [200, 3], [600, 0], [4000, 0], [16000, 0]]], ['HISS KAM', [[300, 0], [4000, 0], [8000, -6], [12000, -12], [18000, -18]]]];
+const initVals = f => { const v = {}; f.p.forEach(p => v[p.k] = p.def); if (f.ui === 'curve') v.pts = CURVE_DEF.map(q => q.slice()); return v; };
+const s2p = (p, s) => Math.round(p.min * Math.pow(p.max / p.min, s / 1000)), p2s = (p, v) => 1000 * Math.log(Math.max(p.min, v) / p.min) / Math.log(p.max / p.min), fmtP = (p, v) => p.log ? Math.round(v) : v;
+function setParam(k, val) {
+  const p = curFx && curFx.p.find(q => q.k === k); if (!p) return; val = Math.max(p.min, Math.min(p.max, val)); if (p.log) val = Math.round(val); fxVals[k] = val;
+  const r = $('ed_params').querySelector('input[data-k="' + k + '"]'), v = $('ed_params').querySelector('span[data-v="' + k + '"]'); if (r) r.value = p.log ? p2s(p, val) : val; if (v) v.textContent = fmtP(p, val);
+}
+const FMIN = 20, FMAX = 20000, fx2x = (hz, W) => Math.log(hz / FMIN) / Math.log(FMAX / FMIN) * W, x2fx = (x, W) => FMIN * Math.pow(FMAX / FMIN, Math.max(0, Math.min(1, x / W)));
+const GRIDHZ = [50, 100, 200, 500, 1000, 2000, 5000, 10000];
+function gridX(g, W, H) { g.strokeStyle = '#14264d'; g.fillStyle = '#6f8ac4'; g.font = '10px Arial'; g.lineWidth = 1; GRIDHZ.forEach(h => { const x = fx2x(h, W); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); g.fillText(h >= 1000 ? (h / 1000) + 'k' : h, x + 2, H - 3); }); }
+function mkCurve(pb) {
+  const wrap = document.createElement('div'); wrap.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+  const cvs = document.createElement('canvas'); cvs.id = 'ed_curve'; cvs.style.cssText = 'width:100%;height:150px;background:#08112a;border:1px solid #243a6b;border-radius:8px;touch-action:none';
+  const row = document.createElement('div'); row.className = 'bar'; row.style.flexWrap = 'wrap';
+  CURVE_PRE.forEach(a => { const b = document.createElement('div'); b.className = 'btn sm'; b.textContent = a[0]; b.onclick = () => { fxVals.pts = a[1].map(q => q.slice()); sel = null; draw(); st(a[0] + ' curve lagi. PREVIEW sunke APPLY dabao (ye values mere andaze hain, kaan se tay karo).'); }; row.appendChild(b); });
+  const del = document.createElement('div'); del.className = 'btn sm'; del.id = 'ed_ptdel'; del.textContent = 'POINT HATAO'; del.onclick = () => { if (!sel) { st('Pehle graph par koi point chuno.'); return; } fxVals.pts = fxVals.pts.filter(q => q !== sel); sel = null; draw(); }; row.appendChild(del);
+  wrap.appendChild(cvs); wrap.appendChild(row); pb.appendChild(wrap);
+  const DBR = 24; let sel = null, drag = false;
+  const W0 = () => cvs.clientWidth, H0 = () => cvs.clientHeight, y2db = (y, H) => (0.5 - y / H) * 2 * DBR, db2y = (d, H) => (0.5 - d / (2 * DBR)) * H;
+  function draw() {
+    const W = cvs.width = W0(), H = cvs.height = H0(), g = cvs.getContext('2d'); g.fillStyle = '#08112a'; g.fillRect(0, 0, W, H); gridX(g, W, H);
+    g.strokeStyle = '#14264d'; [-12, 12].forEach(d => { g.beginPath(); g.moveTo(0, db2y(d, H)); g.lineTo(W, db2y(d, H)); g.stroke(); }); g.strokeStyle = '#2d4d8f'; g.beginPath(); g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+    g.fillStyle = '#6f8ac4'; g.fillText('+' + DBR + ' dB', 3, 11); g.fillText('0', 3, H / 2 - 2); g.fillText('-' + DBR + ' dB', 3, H - 14);
+    const pts = E.cleanPts(fxVals.pts, ed.rate); g.strokeStyle = '#5fd0ff'; g.lineWidth = 2; g.beginPath(); for (let x = 0; x <= W; x += 2) { const y = db2y(Math.max(-DBR, Math.min(DBR, E.curveDb(pts, x2fx(x, W)))), H); x ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+    (fxVals.pts || []).forEach(q => { const x = fx2x(q[0], W), y = db2y(q[1], H); g.fillStyle = q === sel ? '#ffd600' : '#ffffff'; g.beginPath(); g.arc(x, y, q === sel ? 9 : 7, 0, 7); g.fill(); });
+    if (sel) { g.fillStyle = '#ffd600'; g.font = '12px Arial'; const t = Math.round(sel[0]) + ' Hz  ' + (sel[1] > 0 ? '+' : '') + sel[1].toFixed(1) + ' dB'; g.fillText(t, Math.min(W - 110, Math.max(30, fx2x(sel[0], W) - 40)), 24); }
+  }
+  const pos = e => { const r = cvs.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function move(e) { const [x, y] = pos(e), W = W0(), H = H0(); sel[0] = Math.round(x2fx(x, W)); sel[1] = Math.round(Math.max(-DBR, Math.min(DBR, y2db(y, H))) * 2) / 2; fxVals.pts.sort((a, b) => a[0] - b[0]); draw(); }
+  cvs.addEventListener('pointerdown', e => { cvs.setPointerCapture(e.pointerId); const [x, y] = pos(e), W = W0(), H = H0(); let best = null, bd = 24; (fxVals.pts || []).forEach(q => { const d = Math.hypot(fx2x(q[0], W) - x, db2y(q[1], H) - y); if (d < bd) { bd = d; best = q; } });
+    if (!best) { if ((fxVals.pts || []).length >= 16) { st('Zyada se zyada 16 point.'); return; } best = [0, 0]; fxVals.pts.push(best); } sel = best; drag = true; move(e); });
+  cvs.addEventListener('pointermove', e => { if (drag && sel) move(e); });
+  const end = () => { drag = false; draw(); }; cvs.addEventListener('pointerup', end); cvs.addEventListener('pointercancel', end);
+  gRedraw = draw; draw();
+}
+function mkFade(pb) {
+  const wrap = document.createElement('div'), cvs = document.createElement('canvas'); cvs.id = 'ed_fade'; cvs.style.cssText = 'width:100%;height:130px;background:#08112a;border:1px solid #243a6b;border-radius:8px;touch-action:none'; wrap.appendChild(cvs); pb.appendChild(wrap);
+  const g0 = t => { const k = Math.pow(4, fxVals.shape / 100), sf = fxVals.soft / 100; return (1 - sf) * Math.pow(t, k) + sf * t * t * (3 - 2 * t); };
+  function draw() { const W = cvs.width = cvs.clientWidth, H = cvs.height = cvs.clientHeight, g = cvs.getContext('2d'), out = fxVals.out >= 0.5; g.fillStyle = '#08112a'; g.fillRect(0, 0, W, H); g.strokeStyle = '#14264d'; for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(i * W / 4, 0); g.lineTo(i * W / 4, H); g.moveTo(0, i * H / 4); g.lineTo(W, i * H / 4); g.stroke(); }
+    g.strokeStyle = '#2d4d8f'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, out ? 8 : H - 8); g.lineTo(W, out ? H - 8 : 8); g.stroke(); g.setLineDash([]);
+    const Y = v => H - 8 - v * (H - 16); g.strokeStyle = '#5fd0ff'; g.lineWidth = 2; g.beginPath(); for (let x = 0; x <= W; x += 2) { let t = x / W; if (out) t = 1 - t; const y = Y(g0(t)); x ? g.lineTo(x, y) : g.moveTo(x, y); } g.stroke();
+    g.fillStyle = '#6f8ac4'; g.font = '10px Arial'; g.fillText('1.0', 3, 11); g.fillText('0', 3, H - 10); g.fillText(out ? 'shuru' : 'shuru', W - 34, H - 10);
+    g.fillStyle = '#ffd600'; g.beginPath(); g.arc(W / 2, Y(g0(0.5)), 9, 0, 7); g.fill(); g.fillText('beech me awaaz ' + Math.round(g0(0.5) * 100) + '%', Math.min(W - 130, W / 2 + 14), Math.max(12, Y(g0(0.5)) - 8)); }
+  let drag = false;
+  const set = e => { const r = cvs.getBoundingClientRect(), H = cvs.clientHeight, v = Math.max(0.02, Math.min(0.98, (H - 8 - (e.clientY - r.top)) / (H - 16))); setParam('soft', 0); const k = Math.log(v) / Math.log(0.5); setParam('shape', Math.round(100 * Math.log(k) / Math.log(4))); draw(); };
+  cvs.addEventListener('pointerdown', e => { cvs.setPointerCapture(e.pointerId); drag = true; set(e); }); cvs.addEventListener('pointermove', e => { if (drag) set(e); }); const end = () => { drag = false; }; cvs.addEventListener('pointerup', end); cvs.addEventListener('pointercancel', end);
+  gRedraw = draw; draw();
+}
+function mkSpec(pb) {
+  const [s, e0] = ed.range(), sp = E.spectrum(ed.x.slice(s, Math.min(e0, s + ed.rate * 60)), ed.rate);
+  const wrap = document.createElement('div'); wrap.style.cssText = 'display:flex;flex-direction:column;gap:5px';
+  const cvs = document.createElement('canvas'); cvs.id = 'ed_spec'; cvs.style.cssText = 'width:100%;height:150px;background:#08112a;border:1px solid #243a6b;border-radius:8px;touch-action:none';
+  const tip = document.createElement('div'); tip.style.cssText = 'font-size:11px;color:#9fb8e8'; tip.textContent = 'Graph par ungli ghasito = patti (Hz) chuno. Patti ke kinare pakadkar badlo. Patti ke andar upar / neeche ghasito = oonchai (dB).';
+  wrap.appendChild(cvs); wrap.appendChild(tip); pb.appendChild(wrap);
+  let top = -200; for (let k = 1; k < sp.hz.length; k++) if (sp.hz[k] >= FMIN && sp.hz[k] <= FMAX && sp.db[k] > top) top = sp.db[k]; top += 3; const RNG = 80;
+  let mode = null, anchor = 0, y0 = 0, db0 = 0;
+  const W0 = () => cvs.clientWidth, H0 = () => cvs.clientHeight;
+  function draw() {
+    const W = cvs.width = W0(), H = cvs.height = H0(), g = cvs.getContext('2d'); g.fillStyle = '#08112a'; g.fillRect(0, 0, W, H); gridX(g, W, H);
+    g.fillStyle = 'rgba(95,168,255,.35)'; g.strokeStyle = '#5fa8ff'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x < W; x++) { const f0 = x2fx(x, W), f1 = x2fx(x + 1, W); let sum = 0, c = 0; for (let k = Math.max(1, Math.ceil(f0 * (sp.hz.length - 1) * 2 / ed.rate)); k < sp.hz.length && sp.hz[k] < f1; k++) { sum += sp.db[k]; c++; } let d; if (c) d = sum / c; else { const k = Math.min(sp.hz.length - 1, Math.max(1, Math.round((f0 + f1) / 2 * (sp.hz.length - 1) * 2 / ed.rate))); d = sp.db[k]; } g.lineTo(x, H - Math.max(0, Math.min(1, (d - (top - RNG)) / RNG)) * H); }
+    g.lineTo(W, H); g.closePath(); g.fill(); g.stroke();
+    const lo = Math.min(fxVals.lo, fxVals.hi), hi = Math.max(fxVals.lo, fxVals.hi), a = fx2x(lo, W), b = fx2x(hi, W);
+    g.fillStyle = fxVals.db < 0 ? 'rgba(255,90,90,.30)' : 'rgba(60,220,130,.30)'; g.fillRect(a, 0, Math.max(2, b - a), H); g.strokeStyle = '#ffd600'; g.lineWidth = 2; g.beginPath(); g.moveTo(a, 0); g.lineTo(a, H); g.moveTo(b, 0); g.lineTo(b, H); g.stroke();
+    g.fillStyle = '#ffd600'; g.font = '12px Arial'; g.fillText(Math.round(lo) + '-' + Math.round(hi) + ' Hz   ' + (fxVals.db > 0 ? '+' : '') + fxVals.db + ' dB', Math.min(W - 170, Math.max(30, a)), 14);
+  }
+  const pos = e => { const r = cvs.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  cvs.addEventListener('pointerdown', e => { cvs.setPointerCapture(e.pointerId); const [x, y] = pos(e), W = W0(), a = fx2x(Math.min(fxVals.lo, fxVals.hi), W), b = fx2x(Math.max(fxVals.lo, fxVals.hi), W);
+    if (Math.abs(x - a) < 16) mode = Math.min(fxVals.lo, fxVals.hi) === fxVals.lo ? 'lo' : 'hi'; else if (Math.abs(x - b) < 16) mode = Math.max(fxVals.lo, fxVals.hi) === fxVals.hi ? 'hi' : 'lo';
+    else if (x > a && x < b) { mode = 'db'; y0 = y; db0 = fxVals.db; } else { mode = 'new'; anchor = x2fx(x, W); setParam('lo', anchor); setParam('hi', anchor * 1.12); } draw(); });
+  cvs.addEventListener('pointermove', e => { if (!mode) return; const [x, y] = pos(e), W = W0(), hz = x2fx(x, W);
+    if (mode === 'db') setParam('db', Math.round((db0 - (y - y0) * 0.5) * 2) / 2); else if (mode === 'new') { setParam('lo', Math.min(anchor, hz)); setParam('hi', Math.max(anchor * 1.05, hz)); } else setParam(mode, hz); draw(); });
+  const end = () => { mode = null; draw(); }; cvs.addEventListener('pointerup', end); cvs.addEventListener('pointercancel', end);
+  gRedraw = draw; draw();
+}
+function buildGroups() { gRedraw = null; const gs = [...new Set(E.FXLIST.map(f => f.g))], bar = $('ed_groups'); bar.innerHTML = ''; gs.forEach(g => { const b = document.createElement('div'); b.className = 'btn' + (g === grp ? ' on' : ''); b.textContent = g; b.onclick = () => { grp = g; curFx = null; buildGroups(); }; bar.appendChild(b); });
+  const ch = $('ed_chips'); ch.innerHTML = ''; E.FXLIST.filter(f => f.g === grp).forEach(f => { const b = document.createElement('div'); b.className = 'btn' + (curFx === f ? ' on' : ''); b.textContent = f.n; b.onclick = () => { curFx = f; fxVals = initVals(f); buildGroups(); }; ch.appendChild(b); });
   const pb = $('ed_params'); pb.innerHTML = ''; if (!curFx) { pb.innerHTML = '<div style="font-size:12px;color:#9fb8e8;padding:4px">Upar se effect chuno.</div>'; return; }
   const h = document.createElement('div'); h.style.cssText = 'font-size:12px;color:#9fb8e8'; h.textContent = curFx.h; pb.appendChild(h);
-  curFx.p.forEach(p => { const d = document.createElement('div'); d.className = 'sl'; const lab = document.createElement('b'), a = document.createElement('span'), v = document.createElement('span'); a.textContent = p.n; v.style.color = '#ffd600'; v.textContent = fxVals[p.k]; lab.appendChild(a); lab.appendChild(v); const r = document.createElement('input'); r.type = 'range'; r.min = p.min; r.max = p.max; r.step = p.step; r.value = fxVals[p.k]; r.oninput = () => { fxVals[p.k] = +r.value; v.textContent = r.value; }; d.appendChild(lab); d.appendChild(r); pb.appendChild(d); });
+  if (curFx.ui === 'curve') mkCurve(pb); else if (curFx.ui === 'spec') mkSpec(pb); else if (curFx.ui === 'fade') mkFade(pb);
+  curFx.p.forEach(p => { const d = document.createElement('div'); d.className = 'sl'; const lab = document.createElement('b'), a = document.createElement('span'), v = document.createElement('span'); a.textContent = p.n; v.style.color = '#ffd600'; v.dataset.v = p.k; v.textContent = fmtP(p, fxVals[p.k]); lab.appendChild(a); lab.appendChild(v); const r = document.createElement('input'); r.type = 'range'; r.dataset.k = p.k; if (p.log) { r.min = 0; r.max = 1000; r.step = 1; r.value = p2s(p, fxVals[p.k]); } else { r.min = p.min; r.max = p.max; r.step = p.step; r.value = fxVals[p.k]; } r.oninput = () => { fxVals[p.k] = p.log ? s2p(p, +r.value) : +r.value; v.textContent = fmtP(p, fxVals[p.k]); if (gRedraw) gRedraw(); }; d.appendChild(lab); d.appendChild(r); pb.appendChild(d); });
+  if (curFx.music) { /* B5: music chunne ki jagah */
+    const mr = document.createElement('div'); mr.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:6px;border:1px solid #243a6b;border-radius:8px;background:#0b1530';
+    const ms = document.createElement('div'); ms.id = 'ed_musst'; ms.style.cssText = 'font-size:12px;color:#ffd600'; ms.textContent = musicArr ? (curFx.musLabel || 'Music') + ': ' + musName + ' (' + (musicArr.length / ed.rate).toFixed(1) + ' s)' : (curFx.musLabel || 'Music') + ' abhi nahi chuna.';
+    const row = document.createElement('div'); row.className = 'bar';
+    const b1 = document.createElement('div'); b1.className = 'btn'; b1.id = 'ed_musfile'; b1.textContent = curFx.musLabel ? 'FILE CHUNO (B)' : 'MUSIC FILE CHUNO'; b1.onclick = pickMusic;
+    const b2 = document.createElement('div'); b2.className = 'btn'; b2.id = 'ed_musclip'; b2.textContent = 'CLIPBOARD SE'; b2.onclick = () => { if (!ed.clip) { st('Pehle music wala hissa COPY karo, phir CLIPBOARD SE dabao.'); return; } musicArr = ed.clip; musName = 'clipboard'; buildGroups(); st('Clipboard ka hissa music bana (' + (musicArr.length / ed.rate).toFixed(1) + ' s).'); };
+    row.appendChild(b1); row.appendChild(b2); mr.appendChild(ms); mr.appendChild(row); pb.insertBefore(mr, pb.children[1] || null);
+  }
 }
-$('ed_rst').onclick = () => { if (curFx) { curFx.p.forEach(p => fxVals[p.k] = p.def); buildGroups(); } };
-$('ed_apply').onclick = () => { if (!curFx) { st('Pehle effect chuno.'); return; } stopPlay(); if (!ed.apply(curFx.id, Object.assign({}, fxVals))) { st('Is awaaz par lag nahi sakta.'); return; } changed(); info(curFx.n + ' lag gaya. Galat ho to UNDO.'); };
-$('ed_prev').onclick = async () => { if (!curFx) { st('Pehle effect chuno.'); return; } await init(); await ac.resume(); stopPlay(); const [s, e0] = ed.range(), e = Math.min(e0, s + ed.rate * 8); if (e - s < 2) return; const y = E.FX[curFx.id](ed.x.slice(s, e), ed.rate, Object.assign({}, fxVals)); playArr(y, s, s + y.length); st('PREVIEW chal raha hai (pehle 8 s). Pasand aaye to APPLY.'); };
+function resamp(x, from, to) { if (from === to) return x; const n = Math.max(1, Math.round(x.length * to / from)), y = new Float32Array(n), k = from / to; for (let i = 0; i < n; i++) { const t = i * k, i0 = Math.floor(t), f = t - i0, a = x[Math.min(x.length - 1, i0)], b = x[Math.min(x.length - 1, i0 + 1)]; y[i] = a + (b - a) * f; } return y; }
+function setMusic(x, rate, name) { musicArr = resamp(x, rate, ed.rate); musName = name; buildGroups(); st('Music mil gayi: ' + name + ' (' + (musicArr.length / ed.rate).toFixed(1) + ' s). Ab PREVIEW sunke APPLY.'); }
+window.__edSetMusic = setMusic;
+function pickMusic() { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'audio/*'; inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { await init(); const buf = await ac.decodeAudioData(await f.arrayBuffer()); setMusic(mono(buf), buf.sampleRate, f.name); } catch (e) { st('Ye music file khul nahi paayi. Dusri file (mp3 / wav / m4a) try karo.'); } }; inp.click(); }
+$('ed_rst').onclick = () => { if (curFx) { fxVals = initVals(curFx); buildGroups(); } };
+$('ed_apply').onclick = () => { if (!curFx) { st('Pehle effect chuno.'); return; } if (curFx.music && !musicArr) { st('Pehle music chuno (MUSIC FILE CHUNO ya CLIPBOARD SE).'); return; } if (curFx.needSel && !ed.hasSel()) { st(curFx.n + ' ke liye pehle zoom karke chhota kharab hissa chuno (lehar par ungli ghasitkar).'); return; } stopPlay(); if (!ed.apply(curFx.id, Object.assign({}, fxVals, curFx.music ? { music: musicArr } : {}))) { st('Is awaaz par lag nahi sakta.'); return; } changed(); info(curFx.n + ' lag gaya. ' + (E.FX[curFx.id].note ? E.FX[curFx.id].note + ' ' : '') + 'Galat ho to UNDO.'); };
+$('ed_prev').onclick = async () => { if (!curFx) { st('Pehle effect chuno.'); return; } if (curFx.needSel && !ed.hasSel()) { st(curFx.n + ' ke liye pehle zoom karke chhota kharab hissa chuno (lehar par ungli ghasitkar).'); return; } if (curFx.music && !musicArr) { st('Pehle music chuno (MUSIC FILE CHUNO ya CLIPBOARD SE).'); return; } await init(); await ac.resume(); stopPlay(); if (curFx.id === 'crossfade') { const [s2, e2] = ed.range(), yy = E.FX.crossfade(ed.x.slice(s2, e2), ed.rate, Object.assign({}, fxVals, { music: musicArr })), ovs = Math.min(e2 - s2, musicArr.length, Math.round(fxVals.ov * ed.rate / 1000)), jn = Math.max(0, (e2 - s2) - ovs), f0 = Math.max(0, jn - ed.rate * 3), f1 = Math.min(yy.length, jn + ovs + ed.rate * 3); playArr(yy.slice(f0, f1), s2 + f0, s2 + f1); st('PREVIEW: jod ke aas-paas ka hissa chal raha hai (pehle 3 s A, overlap, phir 3 s B). Pasand aaye to APPLY.'); return; } const [s, e0] = ed.range(), e = Math.min(e0, s + ed.rate * 8); if (e - s < 2) return; const y = E.FX[curFx.id](ed.x.slice(s, e), ed.rate, E.withCtx(curFx.id, ed.x, s, e, Object.assign({}, fxVals, curFx.music ? { music: musicArr } : {}))), nt = E.FX[curFx.id].note ? ' ' + E.FX[curFx.id].note : '';
+  if (curFx.needSel) { const pre = Math.round(ed.rate * 0.3), s0 = Math.max(0, s - pre), e1 = Math.min(ed.n, e + pre), bf = ed.x.slice(s0, e1); bf.set(y, s - s0); playArr(bf, s0, e1); st('PREVIEW: gap se pehle aur baad ka thoda hissa bhi chal raha hai. Pasand aaye to APPLY.' + nt); return; }
+  playArr(y, s, s + y.length); st('PREVIEW chal raha hai (pehle 8 s). Pasand aaye to APPLY.' + nt); };
 /* ---- open / close ---- */
 function open() {
   if (typeof srcBuf === 'undefined' || !srcBuf) { st0('Pehle FILE ya REC se awaaz lo, phir EDIT.'); return; }
   try { stopAll(); } catch (e) { }
-  const x = mono(srcBuf); ed = new E.Editor(x, srcBuf.sampleRate); vs = 0; vl = Math.max(64, ed.n); grp = 'VOLUME'; curFx = null;
+  const x = mono(srcBuf); ed = new E.Editor(x, srcBuf.sampleRate); vs = 0; vl = Math.max(64, ed.n); grp = 'VOLUME'; curFx = null; musicArr = null; musName = '';
   root.style.display = 'flex'; buildGroups(); setTimeout(() => { buildMip(); fit(); info(); }, 30);
 }
 function st0(t) { const s = document.getElementById('stx'); if (s) s.textContent = t; }
 function close() { stopPlay(); if (ed && (ed.undo.length || ed.redo.length)) { const b = ac.createBuffer(1, ed.n, ed.rate); b.copyToChannel(ed.x, 0); srcBuf = b; off = 0; const sk = $('seek'); if (sk) sk.value = 0; st0('Edit hua awaaz mixer me aa gayi (' + (ed.n / ed.rate).toFixed(1) + ' s). PLAY dabao.'); } root.style.display = 'none'; ed = null; }
 $('ed_done').onclick = close;
 addEventListener('resize', () => { if (ed) draw(); });
-const t = document.getElementById('top'), b = document.createElement('div'); b.className = 'btn'; b.id = 'edit'; b.textContent = 'EDIT'; const fb = document.getElementById('file'); fb.after(b); b.onclick = open; window.__edOpen = open;
+const t = document.getElementById('top'), b = document.createElement('div'); b.className = 'btn'; b.id = 'edit'; b.textContent = 'EDIT'; const fb = document.getElementById('file'); fb.after(b); b.onclick = open; window.__edOpen = open; window.__edGet = () => ed; window.__edFx = id => { const f = E.FXLIST.find(x => x.id === id); if (f) { grp = f.g; curFx = f; fxVals = initVals(f); buildGroups(); st(f.n + ' chuna. Neeche settings badlo, PREVIEW sunke APPLY dabao.'); } };
 })();
 
+</script>
+
+<script>
+/* ====== A1 (Quran1.4.25): Audacity jaisa MENU BAR editor ke upar. Har menu ke andar jo kaam bana hai wo chalta hai; jo nahi bana wo dhundhla + uska code (B1, C2...) ====== */
+(function(){
+const ID=id=>document.getElementById(id),say=t=>{const e=ID('ed_st');if(e)e.textContent=t},clk=id=>()=>ID(id).click();
+const bar=document.createElement('div');bar.id='edmb';
+const dd=document.createElement('div');dd.id='edmd';dd.style.display='none';
+const css=document.createElement('style');css.textContent='#edmb{display:flex;gap:2px;overflow-x:auto;flex:none;background:#0d1733;border:1px solid #243a6b;border-radius:8px;padding:2px;touch-action:pan-x;-webkit-overflow-scrolling:touch}#edmb .mi{padding:10px 14px;font-weight:700;font-size:13px;border-radius:6px;white-space:nowrap;color:#cfe0ff}#edmb .mi.on{background:#2f4a96;color:#fff}#edmd{position:fixed;z-index:40;background:#0d1733;border:1px solid #3a5bb0;border-radius:10px;padding:4px;max-height:72vh;overflow:auto;touch-action:pan-y;box-shadow:0 12px 30px #000c}#edmd .di{padding:12px 18px;min-width:250px;border-radius:6px;color:#e6efff;font-size:14px;display:flex;justify-content:space-between;gap:16px}#edmd .di:active{background:#2f4a96}#edmd .di.soon{opacity:.45}#edmd .di small{color:#7fe3ff;font-weight:700}#edmd .dh{padding:6px 12px 2px;font-size:11px;font-weight:800;color:#ffd600;letter-spacing:.5px}';
+document.head.appendChild(css);
+const edv=ID('edv');edv.insertBefore(bar,edv.firstChild);document.body.appendChild(dd);
+const SOON=(n,c)=>[n,0,c];
+const fxMenu=()=>{const L=(window.MixEdit&&MixEdit.FXLIST)||[],out=[];let g='';L.forEach(f=>{if(f.g!==g){g=f.g;out.push(['#'+g])}out.push([f.n,()=>window.__edFx(f.id)])});out.push(['#JALDI AAYENGE (live rack wale)']);[['Paulstretch','C8']].forEach(a=>out.push(SOON(a[0],a[1])));return out};
+const M={
+File:[['Mixer me wapas (DONE)',clk('ed_done')],['Nayi file kholo',()=>{ID('ed_done').click();ID('file').click()}],['Export WAV',()=>{ID('ed_done').click();ID('exp').click()}],SOON('Export MP3','H1'),SOON('Export OGG / FLAC / M4A','H2'),SOON('Project save','H3'),SOON('Sirf chuna hissa export','H5'),SOON('Macros','H7')],
+Edit:[['Undo',clk('ed_un')],['Redo',clk('ed_re')],['Cut',clk('ed_cut')],['Copy',clk('ed_copy')],['Paste',clk('ed_paste')],['Delete',clk('ed_del')],['Trim',clk('ed_trim')],['Silence',clk('ed_sil')],SOON('Duplicate','E1'),SOON('Split','E2'),SOON('Labels','E7')],
+Select:[['Sab chuno',clk('ed_all')],['Kuch nahi chuno',()=>{const e=window.__edGet&&window.__edGet();if(e){e.a=0;e.b=0;dispatchEvent(new Event('resize'));say('Chunav hata diya.')}}],SOON('Sahi start / end likhkar','D5'),SOON('Zero-crossing par chipkana','D6')],
+View:[['Zoom +',clk('ed_zi')],['Zoom -',clk('ed_zo')],['Fit (poori awaaz)',clk('ed_fit')],SOON('Zoom to selection','D9'),SOON('Waveform dB scale','D10'),SOON('Spectrogram','D13')],
+Transport:[['Play / Ruko',clk('ed_play')],['Stop',clk('ed_stop')],SOON('Pause','D1'),SOON('Loop play','D2'),SOON('Record','G1')],
+Tracks:[SOON('Stereo track','F1'),SOON('Multi-track','F2'),SOON('Mute / Solo','F3'),SOON('Mix and Render','F5')],
+Generate:[SOON('Tone','I1'),SOON('Noise','I2'),SOON('Silence daalna','I3'),SOON('Click / Rhythm track','I6')],
+Effect:fxMenu,
+Analyze:[SOON('Plot Spectrum','J1'),SOON('Silence Finder','J2'),SOON('Beat Finder','J4'),SOON('Find Clipping','J5')],
+Tools:[SOON('Envelope tool','K1'),SOON('Draw tool','K2'),SOON('Keyboard shortcuts','K3'),SOON('Preferences','K4')],
+Help:[['Menu ka matlab',()=>say('Chamakte naam = abhi chalte hain. Dhundhle naam (code ke saath) = baad me banenge, jaise B1.')],['Version',()=>say('Mixer 2026 iPad, build 1.4.32: B2 Reverb.')]]};
+let cur=null;
+const shut=()=>{dd.style.display='none';bar.querySelectorAll('.mi').forEach(x=>x.classList.remove('on'));cur=null};
+function show(name,el){if(cur===name){shut();return}shut();cur=name;el.classList.add('on');const items=typeof M[name]=='function'?M[name]():(typeof M[name]=='undefined'?[]:M[name]);dd.innerHTML='';
+(typeof M[name]==='function'?M[name]():M[name]).forEach(it=>{const d=document.createElement('div');if(it[0][0]==='#'){d.className='dh';d.textContent=it[0].slice(1);dd.appendChild(d);return}
+d.className='di'+(it[1]?'':' soon');d.innerHTML='<span></span>'+(it[1]?'':'<small></small>');d.firstChild.textContent=it[0];if(!it[1])d.lastChild.textContent=it[2];
+d.onclick=()=>{shut();if(it[1])it[1]();else say(it[0]+' abhi nahi bana. Ye '+it[2]+' me banega.')};dd.appendChild(d)});
+const r=el.getBoundingClientRect();dd.style.left=Math.max(4,Math.min(r.left,innerWidth-270))+'px';dd.style.top=r.bottom+4+'px';dd.style.display='block'}
+Object.keys(M).forEach(n=>{const e=document.createElement('span');e.className='mi';e.textContent=n;e.onclick=()=>show(n,e);bar.appendChild(e)});
+document.addEventListener('pointerdown',e=>{if(cur&&!dd.contains(e.target)&&!bar.contains(e.target))shut()},true);
+})();
+</script>
+
+<script>
+/* ====== A2 (Quran1.4.26): TOOLBAR editor me: bade buttons, live level meter, time ka dibba ====== */
+(function(){
+const ID=id=>document.getElementById(id),say=t=>{const e=ID('ed_st');if(e)e.textContent=t},edv=ID('edv');
+const css=document.createElement('style');css.textContent='#edv>.bar{display:none}#edtb{display:flex;flex-wrap:wrap;gap:5px;align-items:center;flex:none}#edtb .btn{flex:0 0 auto;padding:12px 13px;font-size:13px;min-width:52px}#edtb .btn.soon{opacity:.45}#edtb .btn.go{background:linear-gradient(#0aa860,#06703f);border-color:#2ee68a;color:#021}#edtb .sep{width:1px;height:30px;background:#35528f;margin:0 3px}#edtb .mtw{display:flex;flex-direction:column;gap:4px;width:130px;margin-left:auto}#edtb .mtw .mb{height:9px;background:#0a1128;border:1px solid #243a6b;border-radius:5px;overflow:hidden}#edtb .mtw i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2ee6a6,#f5e04b 75%,#ff4d4d)}#edtb .tmb{font:700 18px ui-monospace,Menlo,monospace;background:#050a18;border:1px solid #243a6b;border-radius:8px;padding:6px 10px;color:#7fe3ff;white-space:nowrap}#edtb .pk{font:11px ui-monospace,Menlo,monospace;color:#9fb8e8;width:62px;text-align:right}';
+document.head.appendChild(css);
+const tb=document.createElement('div');tb.id='edtb';
+const B=(txt,fn,code,cls)=>{const b=document.createElement('div');b.className='btn'+(fn?'':' soon')+(cls?' '+cls:'');b.textContent=txt;b.onclick=fn?fn:()=>say(txt.replace(/^\S+\s/,'')+' abhi nahi bana. Ye '+code+' me banega.');tb.appendChild(b);return b};
+const S=()=>{const d=document.createElement('div');d.className='sep';tb.appendChild(d)};
+const clk=id=>()=>ID(id).click();
+B('\u25C0 MIXER',clk('ed_done'));S();
+B('\u23EE',()=>{const e=window.__edGet&&window.__edGet();if(!e)return;ID('ed_stop').click();e.cur=0;const sc=ID('ed_scroll');sc.value=0;sc.dispatchEvent(new Event('input'));say('Shuru par aa gaye.')});
+B('\u25B6 PLAY',clk('ed_play'),0,'go');B('\u23F8',0,'D1');B('\u25A0 STOP',clk('ed_stop'));B('\u25CF REC',0,'G1');B('LOOP',0,'D2');S();
+B('SELECT',()=>say('Select tool chalu hai: lehar par ungli ghasitkar hissa chuno.'),0,'on');B('ENVELOPE',0,'K1');B('DRAW',0,'K2');B('TIME SHIFT',0,'E5');S();
+B('ZOOM +',clk('ed_zi'));B('ZOOM \u2212',clk('ed_zo'));B('FIT',clk('ed_fit'));S();
+B('\u21B6 UNDO',clk('ed_un'));B('\u21B7 REDO',clk('ed_re'));
+const mw=document.createElement('div');mw.className='mtw';mw.innerHTML='<div class=mb><i id=edmL></i></div><div class=mb><i id=edmR></i></div>';tb.appendChild(mw);
+const pk=document.createElement('div');pk.className='pk';pk.id='edpk';pk.textContent='-inf dB';tb.appendChild(pk);
+const tm=document.createElement('div');tm.className='tmb';tm.id='edtm';tm.textContent='0:00.0 / 0:00.0';tb.appendChild(tm);
+const mb=ID('edmb');mb.after(tb);
+let lv=0,hold=0,buf=null;
+function tick(){if(edv.style.display!=='none'){const a=window.__an;let p=0;if(a){buf=buf||new Float32Array(a.fftSize);a.getFloatTimeDomainData(buf);for(let i=0;i<buf.length;i++){const v=Math.abs(buf[i]);if(v>p)p=v}}
+lv=p>lv?p:lv*0.9;if(p>hold)hold=p;else hold*=0.985;const db=v=>v>0.00003?20*Math.log10(v):-90,w=v=>Math.max(0,Math.min(100,(db(v)+60)/60*100));
+['edmL','edmR'].forEach(i=>ID(i).style.width=w(lv)+'%');ID('edpk').textContent=(hold>0.00003?db(hold).toFixed(1):'-inf')+' dB';ID('edpk').style.color=hold>=0.99?'#ff4d4d':'#9fb8e8';
+const t=ID('ed_time');if(t)ID('edtm').textContent=t.textContent}
+requestAnimationFrame(tick)}
+tick();
+})();
+</script>
+
+<script>
+/* ====== A3 (Quran1.4.27): LIVE RACK: Aero Blue group blocks, har effect ki knob + slider BAHAR. Wahi S (live awaaz ki values) se juda: knob / slider badlo to awaaz turant badalti hai, purane tiles bhi saath badalte hain ====== */
+(function(){
+const g=id=>document.getElementById(id);
+const GRP=[['SAAF','AWAAZ SAAF KARO','Peeche ka shor aur hawa hatao.','#3a8dde',['lowCut','gate']],
+['ECHO','ECHO (DOHRAO)','Awaaz dohrati hai, goonj jaisi.','#e08a1e',['echo','fb','time','mod']],
+['REV','REVERB (GUNJ)','Masjid jaisi halki gunj.','#3aa876',['rev','size']],
+['VOL','VOLUME','Awaaz barabar, music dabana.','#d9534f',['micDb','comp','duck','my','master']],
+['EQ','TONE (EQ)','Awaaz ka rang: bhaari / patli.','#8e6bd0',['bass','warm','mid','clar','air']]];
+const LAB={micDb:'GAIN',lowCut:'LOW CUT',gate:'GATE',comp:'COMPRESSOR',bass:'BASS',warm:'WARMTH',mid:'MID',clar:'CLARITY',air:'AIR',rev:'REVERB',size:'ROOM SIZE',duck:'DUCK',fb:'FEEDBACK',my:'MY VOICE',echo:'ECHO',master:'MASTER',mod:'MODULATE',time:'ECHO TIME'};
+const css=document.createElement('style');css.textContent='#rkv{position:fixed;inset:0;z-index:14;background:#14202f;color:#e6eef8;display:none;flex-direction:column;gap:6px;padding:6px env(safe-area-inset-right) 6px env(safe-area-inset-left);font-family:-apple-system,"Segoe UI",Arial,sans-serif}#rkv .btn{padding:11px 10px;font-size:13px;flex:0 0 auto}#rkv .btn.go{background:linear-gradient(#0aa860,#06703f);border-color:#2ee68a;color:#021}#rkt{display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex:none}#rkt .mt{display:flex;flex-direction:column;gap:4px;width:120px;margin-left:auto}#rkt .mt div{height:8px;background:#0c1622;border:1px solid #3d5878;border-radius:4px;overflow:hidden}#rkt .mt i{display:block;height:100%;width:0;background:linear-gradient(90deg,#3cb371,#d6b23a,#d9534f)}#rkrows{flex:1;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto;touch-action:pan-y}.rkrow{display:flex;gap:8px;flex:1;min-height:150px}.rkg{background:#14202f;border:1px solid #3d5878;border-top:3px solid var(--g);display:flex;flex-direction:column;flex:var(--n) 1 0;min-width:0}.rkg .bn{padding:4px 8px 5px;border-bottom:1px solid #3d5878;background:#1c2d42}.rkg .bn b{display:block;color:var(--g);font-size:12px;letter-spacing:.4px}.rkg .bn span{display:block;font-size:10.5px;color:#93a9c3;line-height:1.25}.rkg .gt{display:flex;gap:5px;padding:5px;flex:1}.rt{background:#1c2d42;border:1px solid #3d5878;padding:4px 4px 7px;text-align:center;flex:1;min-width:0;display:flex;flex-direction:column;justify-content:space-between}.rt .tt{font-size:10px;font-weight:700;color:#93a9c3;letter-spacing:.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rt svg{width:88px;height:88px;max-width:100%;display:block;margin:2px auto;touch-action:none;cursor:ns-resize}.rt b{font-size:14px;font-weight:600;display:block}.rt input{width:100%;margin:5px 0 0;height:22px;accent-color:var(--g);touch-action:pan-x}#rkst{font-size:12px;padding:6px 8px;background:#1c2d42;border:1px solid #3d5878;border-radius:6px;min-height:32px;flex:none}#rkch{display:flex;gap:5px;flex-wrap:wrap;flex:none}#rkch .btn{padding:7px 9px;font-size:11px}';
+document.head.appendChild(css);
+const v=document.createElement('div');v.id='rkv';
+v.innerHTML='<div id="rkt"><div class="btn" id="rk_back" style="background:linear-gradient(#0aa860,#06703f);border-color:#2ee68a;color:#021">&#9664; MIXER</div><div class="btn" id="rk_naat">NAAT</div><div class="btn" id="rk_bolna">BOLNA</div><div class="btn" id="rk_reset">RESET</div><div class="btn" id="rk_def">DEFAULT NAAT</div><div class="btn go" id="rk_play">PLAY</div><div class="btn" id="rk_live">MIC LIVE</div><div class="mt"><div><i id="rk_mi"></i></div><div><i id="rk_mo"></i></div></div></div><div id="rkrows"></div><div id="rkch"></div><div id="rkst">Knob ghumao ya slider khiskao: awaaz turant badalti hai. Double-tap = default.</div>';
+document.body.appendChild(v);
+const T={};
+const arc=f=>{const a=-225*Math.PI/180,b=a+270*f*Math.PI/180,r=25;return'M'+(30+r*Math.cos(a))+' '+(30+r*Math.sin(a))+'A25 25 0 '+(270*f>180?1:0)+' 1 '+(30+r*Math.cos(b))+' '+(30+r*Math.sin(b))};
+const stepOf=k=>{const[mn,mx]=D[k];return(mx-mn)>100?1:(mx-mn)>20?0.5:0.1};
+function setKey(k,val){const[mn,mx]=D[k],st=stepOf(k);val=Math.max(mn,Math.min(mx,Math.round(val/st)*st));if(val===S[k])return;S[k]=val;changed();try{ctrls[k]&&ctrls[k].redraw();syncSimple()}catch(e){}paint(k)}
+function paint(k){const t=T[k];if(!t)return;const[mn,mx,df,fmt]=D[k],f=(S[k]-mn)/(mx-mn);t.line.setAttribute('transform','rotate('+(-135+270*f)+' 30 30)');t.va.setAttribute('d',arc(Math.max(.003,f)));t.b.textContent=fmt(S[k]);if(g('rkv').contains(document.activeElement)&&document.activeElement===t.inp)return;t.inp.value=S[k];t.last=S[k]}
+function mk(k,col){const[mn,mx,df]=D[k],el=document.createElement('div');el.className='rt';el.innerHTML='<div class="tt">'+LAB[k]+'</div><svg viewBox="0 0 60 60"><circle cx="30" cy="30" r="19" fill="#2c4466" stroke="#3d5878"/><path d="'+arc(1)+'" fill="none" stroke="#3d5878" stroke-width="4"/><path class="va" fill="none" stroke="'+col+'" stroke-width="4" stroke-linecap="round"/><line x1="30" y1="30" x2="30" y2="14" stroke="#e6eef8" stroke-width="2.5" stroke-linecap="round"/></svg><b></b><input type="range" min="'+mn+'" max="'+mx+'" step="'+stepOf(k)+'">';
+const svg=el.querySelector('svg'),inp=el.querySelector('input');T[k]={line:el.querySelector('line'),va:el.querySelector('.va'),b:el.querySelector('b'),inp:inp,last:null};
+inp.addEventListener('input',()=>setKey(k,+inp.value));
+let d=null,lt=0;svg.addEventListener('pointerdown',e=>{svg.setPointerCapture(e.pointerId);d={y:e.clientY,x:e.clientX,v:S[k],m:false};e.preventDefault()});
+svg.addEventListener('pointermove',e=>{if(!d)return;const dy=d.y-e.clientY,dx=e.clientX-d.x;if(Math.abs(dy)+Math.abs(dx)>5)d.m=true;if(d.m)setKey(k,d.v+((dy+0.6*dx)/150)*(mx-mn))});
+svg.addEventListener('pointerup',()=>{if(d&&!d.m){const n=Date.now();if(n-lt<350){setKey(k,df);g('rkst').textContent=LAB[k]+' default par wapas.'}else g('rkst').textContent=LAB[k]+' - '+HINT[k];lt=n}d=null});
+svg.addEventListener('pointercancel',()=>{d=null});
+return el}
+const rows=g('rkrows');[[0,1,2],[3,4]].forEach(r=>{const row=document.createElement('div');row.className='rkrow';r.forEach(i=>{const G=GRP[i],gp=document.createElement('div');gp.className='rkg';gp.style.cssText='--g:'+G[3]+';--n:'+G[4].length;gp.innerHTML='<div class="bn"><b>'+G[1]+'</b><span>'+G[2]+'</span></div><div class="gt"></div>';G[4].forEach(k=>gp.querySelector('.gt').appendChild(mk(k,G[3])));row.appendChild(gp)});rows.appendChild(row)});
+const ch=g('rkch');MixDsp.MODES.forEach((n,i)=>{const b=document.createElement('div');b.className='btn';b.textContent=n;b.onclick=()=>{chips.children[i].click();g('rkst').textContent='Echo kism: '+n};ch.appendChild(b)});
+const lab=document.createElement('div');lab.style.cssText='font-size:11px;color:#93a9c3;align-self:center';lab.textContent='ECHO KISM:';ch.insertBefore(lab,ch.firstChild);
+const px=(id,fn)=>g(id).onclick=fn;
+px('rk_back',()=>{v.style.display='none'});px('rk_naat',()=>applyPre(PRE.naat));px('rk_bolna',()=>applyPre(PRE.bolna));px('rk_reset',()=>applyPre(PRE.start));px('rk_def',()=>applyPre(DEF));
+px('rk_play',()=>g('play').click());px('rk_live',()=>g('live').click());
+let on=false;function loop(){if(v.style.display!=='none'){for(const k in T){if(T[k].last!==S[k])paint(k)}
+g('rk_play').textContent=g('play').textContent;g('rk_live').classList.toggle('on',g('live').classList.contains('on'));g('rk_mi').style.width=g('mi').style.width;g('rk_mo').style.width=g('mo').style.width;[...ch.querySelectorAll('.btn')].forEach((b,i)=>b.classList.toggle('on',i===S.mode))}requestAnimationFrame(loop)}
+loop();
+const nb=document.createElement('div');nb.className='btn';nb.id='rack';nb.textContent='RACK';const ed=g('edit');(ed||g('file')).after(nb);
+nb.onclick=()=>{v.style.display='flex';for(const k in T)paint(k)};
+window.__rackOpen=nb.onclick;
+})();
+/* ====== A4 (Quran1.4.28): POPUP SHEET. Rack ke har tile / group ke '⋯' se usi jagah gehri setting ka chhota window: bade knob + slider, PREVIEW (sun lo), APPLY (pakka), CANCEL, aur rack me UNDO ====== */
+(function(){
+const g=id=>document.getElementById(id);
+const GR={SAAF:['AWAAZ SAAF KARO','#3a8dde',['lowCut','gate']],ECHO:['ECHO (DOHRAO)','#e08a1e',['echo','fb','time','mod']],REV:['REVERB (GUNJ)','#3aa876',['rev','size']],VOL:['VOLUME','#d9534f',['micDb','comp','duck','my','master']],EQ:['TONE (EQ)','#8e6bd0',['bass','warm','mid','clar','air']]};
+const LAB={micDb:'GAIN',lowCut:'LOW CUT',gate:'GATE',comp:'COMPRESSOR',bass:'BASS',warm:'WARMTH',mid:'MID',clar:'CLARITY',air:'AIR',rev:'REVERB',size:'ROOM SIZE',duck:'DUCK',fb:'FEEDBACK',my:'MY VOICE',echo:'ECHO',master:'MASTER',mod:'MODULATE',time:'ECHO TIME'};
+const KEYLAB={};for(const k in LAB)KEYLAB[LAB[k]]=k;
+const grpOf=k=>Object.keys(GR).find(n=>GR[n][2].includes(k));
+const css=document.createElement('style');css.textContent='#a4{position:fixed;inset:0;z-index:15;background:rgba(5,10,18,.72);display:none;align-items:center;justify-content:center;padding:10px;font-family:-apple-system,"Segoe UI",Arial,sans-serif;color:#e6eef8}#a4 .sh{background:#14202f;border:1px solid #3d5878;border-top:4px solid var(--g);border-radius:10px;width:min(920px,100%);max-height:100%;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px;box-shadow:0 10px 40px #000a}#a4 h3{margin:0;font-size:15px;color:var(--g);letter-spacing:.5px}#a4 .hd{display:flex;align-items:center;gap:8px}#a4 .hd .x{margin-left:auto;flex:none;padding:10px 14px}#a4 .gr{display:flex;gap:8px;flex-wrap:wrap}#a4 .bk{background:#1c2d42;border:1px solid #3d5878;padding:6px 8px 9px;text-align:center;flex:1 1 130px;min-width:120px;border-radius:6px}#a4 .bk.f{outline:2px solid var(--g)}#a4 .bk .tt{font-size:11px;font-weight:700;color:#93a9c3;letter-spacing:.3px}#a4 .bk svg{width:110px;height:110px;display:block;margin:2px auto;touch-action:none;cursor:ns-resize}#a4 .bk b{font-size:17px;font-weight:600;display:block}#a4 .bk input{width:100%;height:26px;margin:6px 0 2px;accent-color:var(--g);touch-action:pan-x}#a4 .bk .rs{font-size:11px;color:#93a9c3;cursor:pointer;padding:4px}#a4 .bt{display:flex;gap:8px;flex-wrap:wrap}#a4 .btn{padding:13px 16px;font-size:14px}#a4 .btn.pv.on{background:linear-gradient(#e08a1e,#a35f0c);border-color:#ffc266;color:#210}#a4 .btn.ap{background:linear-gradient(#0aa860,#06703f);border-color:#2ee68a;color:#021}#a4 .st{font-size:12px;color:#c4d4e8;background:#1c2d42;border:1px solid #3d5878;border-radius:6px;padding:6px 8px;min-height:30px}#a4 .md{display:flex;gap:5px;flex-wrap:wrap;align-items:center}#a4 .md .btn{padding:8px 10px;font-size:11px}.a4d{position:absolute;top:1px;right:3px;font-size:18px;line-height:18px;padding:3px 6px;color:#93a9c3;cursor:pointer;z-index:2}.a4d:active{color:#fff}#rkv .rt,#rkv .rkg .bn{position:relative}';
+document.head.appendChild(css);
+const sh=document.createElement('div');sh.id='a4';sh.innerHTML='<div class="sh"><div class="hd"><h3 id="a4t"></h3><div class="btn x" id="a4x">&#10005; BAND</div></div><div class="gr" id="a4g"></div><div class="md" id="a4m"></div><div class="pr" id="a5r"><b>PRESETS:</b><select id="a5s"></select><div class="btn" id="a5l">LOAD</div><input id="a5n" placeholder="naya naam" maxlength="24"><div class="btn" id="a5v">SAVE</div><div class="btn" id="a5d">DELETE</div></div><div class="st" id="a4s"></div><div class="bt"><div class="btn pv" id="a4p">PREVIEW (pehle sun lo)</div><div class="btn ap" id="a4a">APPLY (pakka lagao)</div><div class="btn" id="a4c">CANCEL</div></div></div>';
+document.body.appendChild(sh);
+let grp=null,snap=null,ST=null,full=null,pv=false,undoSnap=null;
+const T={};
+const arc=f=>{const a=-225*Math.PI/180,b=a+270*f*Math.PI/180,r=25;return'M'+(30+r*Math.cos(a))+' '+(30+r*Math.sin(a))+'A25 25 0 '+(270*f>180?1:0)+' 1 '+(30+r*Math.cos(b))+' '+(30+r*Math.sin(b))};
+const stepOf=k=>{const[mn,mx]=D[k];return(mx-mn)>100?1:(mx-mn)>20?0.5:0.1};
+const say=t=>g('a4s').textContent=t;
+function keysOf(n){return GR[n][2]}
+function paint(k){const t=T[k];if(!t)return;const[mn,mx]=D[k],f=(ST[k]-mn)/(mx-mn);t.l.setAttribute('transform','rotate('+(-135+270*f)+' 30 30)');t.v.setAttribute('d',arc(Math.max(.003,f)));t.b.textContent=D[k][3](ST[k]);t.i.value=ST[k]}
+function liveSet(obj){applyPre(obj)}
+function setST(k,val){const[mn,mx]=D[k],st=stepOf(k);val=Math.max(mn,Math.min(mx,Math.round(val/st)*st));ST[k]=val;paint(k);if(pv){const o={};o[k]=val;liveSet(o)}}
+function big(k,col){const[mn,mx,df]=D[k],el=document.createElement('div');el.className='bk';el.dataset.k=k;
+el.innerHTML='<div class="tt">'+LAB[k]+'</div><svg viewBox="0 0 60 60"><circle cx="30" cy="30" r="19" fill="#2c4466" stroke="#3d5878"/><path d="'+arc(1)+'" fill="none" stroke="#3d5878" stroke-width="4"/><path class="va" fill="none" stroke="'+col+'" stroke-width="4" stroke-linecap="round"/><line x1="30" y1="30" x2="30" y2="14" stroke="#e6eef8" stroke-width="2.5" stroke-linecap="round"/></svg><b></b><input type="range" min="'+mn+'" max="'+mx+'" step="'+stepOf(k)+'"><div class="rs">&#8634; default</div>';
+const svg=el.querySelector('svg'),inp=el.querySelector('input');T[k]={l:el.querySelector('line'),v:el.querySelector('.va'),b:el.querySelector('b'),i:inp};
+inp.addEventListener('input',()=>setST(k,+inp.value));
+el.querySelector('.rs').onclick=()=>{setST(k,df);say(LAB[k]+' default par.')};
+let d=null;svg.addEventListener('pointerdown',e=>{svg.setPointerCapture(e.pointerId);d={y:e.clientY,x:e.clientX,v:ST[k],m:false};e.preventDefault()});
+svg.addEventListener('pointermove',e=>{if(!d)return;const dy=d.y-e.clientY,dx=e.clientX-d.x;if(Math.abs(dy)+Math.abs(dx)>5)d.m=true;if(d.m)setST(k,d.v+((dy+0.6*dx)/150)*(mx-mn))});
+svg.addEventListener('pointerup',()=>{if(d&&!d.m)say(LAB[k]+' - '+HINT[k]);d=null});svg.addEventListener('pointercancel',()=>{d=null});
+return el}
+function open(n,fk){grp=n;const ks=keysOf(n);full=Object.assign({},S);snap={};ks.forEach(k=>snap[k]=S[k]);if(n==='ECHO')snap.mode=S.mode;ST=Object.assign({},snap);pv=false;
+sh.style.setProperty('--g',GR[n][1]);g('a4t').textContent=GR[n][0]+' - poori setting';
+const gr=g('a4g');gr.innerHTML='';for(const k in T)delete T[k];ks.forEach(k=>{const e=big(k,GR[n][1]);if(k===fk)e.classList.add('f');gr.appendChild(e);paint(k)});
+const md=g('a4m');md.innerHTML='';if(n==='ECHO'){const l=document.createElement('div');l.style.cssText='font-size:11px;color:#93a9c3';l.textContent='ECHO KISM:';md.appendChild(l);MixDsp.MODES.forEach((m,i)=>{const b=document.createElement('div');b.className='btn'+(i===ST.mode?' on':'');b.textContent=m;b.onclick=()=>{ST.mode=i;[...md.querySelectorAll('.btn')].forEach((c,j)=>c.classList.toggle('on',j===i));if(pv)liveSet({mode:i});say('Echo kism: '+m)};md.appendChild(b)})}
+g('a4p').classList.remove('on');g('a4p').textContent='PREVIEW (pehle sun lo)';
+say(fk?LAB[fk]+' - '+HINT[fk]:'Knob / slider se value badlo. PREVIEW dabao to awaaz me sunai degi, APPLY se pakka.');
+sh.style.display='flex';window.__a5hook&&window.__a5hook(n)}
+function close(){sh.style.display='none';grp=null;pv=false}
+function revert(){if(snap)liveSet(Object.assign({},snap))}
+g('a4p').onclick=()=>{pv=!pv;const b=g('a4p');b.classList.toggle('on',pv);if(pv){liveSet(Object.assign({},ST));b.textContent='PREVIEW CHALU - band karne ke liye dabao';say('Preview: nayi value abhi sunai de rahi hai. APPLY nahi dabaya to wapas ho jayegi.')}else{revert();b.textContent='PREVIEW (pehle sun lo)';say('Preview band: purani awaaz wapas.')}};
+g('a4a').onclick=()=>{undoSnap=full;liveSet(Object.assign({},ST));close();const u=g('rk_undo');if(u)u.classList.remove('dis');g('rkst').textContent='APPLY ho gaya. Galat laga to UNDO dabao.'};
+function cancel(){revert();close();g('rkst').textContent='Cancel: purani setting wapas.'}
+g('a4c').onclick=cancel;g('a4x').onclick=cancel;
+/* rack me UNDO button */
+const rkt=g('rkt'),ub=document.createElement('div');ub.className='btn dis';ub.id='rk_undo';ub.textContent='UNDO APPLY';rkt.insertBefore(ub,g('rk_play'));
+const c2=document.createElement('style');c2.textContent='#rk_undo.dis{opacity:.4}';document.head.appendChild(c2);
+ub.onclick=()=>{if(!undoSnap||ub.classList.contains('dis'))return;liveSet(Object.assign({},undoSnap));undoSnap=null;ub.classList.add('dis');g('rkst').textContent='Undo: apply se pehle ki setting wapas.'};
+/* ⋯ buttons: har tile aur har group header par */
+document.querySelectorAll('#rkv .rt').forEach(t=>{const k=KEYLAB[t.querySelector('.tt').textContent];if(!k)return;const d=document.createElement('div');d.className='a4d';d.textContent='\u22EF';d.title='Poori setting';d.onclick=e=>{e.stopPropagation();open(grpOf(k),k)};t.appendChild(d)});
+document.querySelectorAll('#rkv .rkg').forEach(gp=>{const t=gp.querySelector('.bn b').textContent;const n=Object.keys(GR).find(x=>GR[x][0]===t);if(!n)return;const d=document.createElement('div');d.className='a4d';d.textContent='\u22EF';d.title='Poori setting';d.onclick=e=>{e.stopPropagation();open(n,null)};gp.querySelector('.bn').appendChild(d)});
+window.__a4open=open;window.__a4api={st:()=>ST,say:say,load:o=>{Object.assign(ST,o);keysOf(grp).forEach(paint);[...g('a4m').querySelectorAll('.btn')].forEach((c,j)=>c.classList.toggle('on',j===ST.mode));if(pv)liveSet(Object.assign({},o))},keys:()=>{const k=keysOf(grp).slice();if(grp==='ECHO')k.push('mode');return k}};
+})();
+
+/* ====== A5 (Quran1.4.29): PRESETS. Har effect group ke popup me: NAAT DEFAULT (built-in) + apne naam se SAVE / LOAD / DELETE (is iPad ke browser me yaad rehta hai) ====== */
+(function(){
+const g=id=>document.getElementById(id);
+const css=document.createElement('style');css.textContent='#a4 .pr{display:flex;gap:6px;flex-wrap:wrap;align-items:center;background:#1c2d42;border:1px solid #3d5878;border-radius:6px;padding:6px 8px}#a4 .pr b{font-size:11px;color:#93a9c3;letter-spacing:.4px}#a4 .pr select,#a4 .pr input{background:#0c1622;color:#e6eef8;border:1px solid #3d5878;border-radius:6px;padding:9px 8px;font-size:14px;min-width:0;flex:1 1 130px}#a4 .pr .btn{padding:9px 12px;font-size:12px}';
+document.head.appendChild(css);
+const KEY='mx_presets_v1';let cur=null;
+const load=()=>{try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return{}}};
+const store=o=>{try{localStorage.setItem(KEY,JSON.stringify(o));return true}catch(e){return false}};
+const mem={};let useMem=false;
+const all=()=>useMem?mem:load();
+const builtin=()=>{const o={};window.__a4api.keys().forEach(k=>o[k]=DEF[k]);return o};
+function fill(sel){const s=g('a5s'),P=all()[cur]||{};s.innerHTML='';const b=document.createElement('option');b.value='@naat';b.textContent='NAAT DEFAULT (built-in)';s.appendChild(b);Object.keys(P).forEach(n=>{const o=document.createElement('option');o.value=n;o.textContent=n;s.appendChild(o)});if(sel)s.value=sel}
+window.__a5hook=n=>{cur=n;fill();g('a5n').value=''};
+g('a5l').onclick=()=>{const v=g('a5s').value,api=window.__a4api;if(v==='@naat'){api.load(builtin());api.say('NAAT DEFAULT laga. PREVIEW se suno, APPLY se pakka karo.');return}const P=(all()[cur]||{})[v];if(!P){api.say('Preset nahi mila.');return}api.load(P);api.say('Preset "'+v+'" laga. PREVIEW se suno, APPLY se pakka karo.')};
+g('a5v').onclick=()=>{const api=window.__a4api;let nm=g('a5n').value.trim();if(!nm){api.say('Pehle "naya naam" me naam likho, phir SAVE.');return}if(nm==='@naat'||/^naat default/i.test(nm)){api.say('Ye naam built-in ke liye hai, dusra naam do.');return}const A=Object.assign({},all()),P=Object.assign({},A[cur]||{}),st=api.st(),o={};api.keys().forEach(k=>o[k]=st[k]);const over=nm in P;P[nm]=o;A[cur]=P;if(!store(A)){useMem=true;Object.assign(mem,A);api.say('Preset "'+nm+'" save hua, par browser storage band hai - sirf is session me yaad rahega.')}else api.say(over?'Preset "'+nm+'" naye se badal diya.':'Preset "'+nm+'" save ho gaya.');fill(nm);g('a5n').value=''};
+g('a5d').onclick=()=>{const v=g('a5s').value,api=window.__a4api;if(v==='@naat'){api.say('Built-in NAAT DEFAULT delete nahi hota.');return}const A=Object.assign({},all()),P=Object.assign({},A[cur]||{});if(!(v in P))return;delete P[v];A[cur]=P;if(!store(A)){useMem=true;Object.assign(mem,A)}fill();api.say('Preset "'+v+'" delete ho gaya.')};
+})();
+
+/* ====== A6 (Quran1.4.30): iPad LANDSCAPE + PORTRAIT (aur phone) - kuch kat kar chhupe nahi, button ungli ke naap ke (min 44px), rotate par layout khud badle ====== */
+(function(){
+const c=document.createElement('style');c.id='a6css';c.textContent=[
+/* touch size */
+'#rkv .btn,#a4 .btn,#edv .btn{min-height:44px;display:flex;align-items:center;justify-content:center}',
+'#a4 .bk .rs{padding:12px 8px;min-height:44px;box-sizing:border-box}',
+/* rack tiles: title ke liye jagah, bada ... touch area */
+'#rkv .rt .tt{padding:0 1px;font-size:9px;letter-spacing:0;white-space:normal;line-height:1.15;min-height:24px;display:flex;align-items:center;justify-content:center;overflow:hidden}',
+'#rkv .rt .a4d{top:24px!important;right:0!important;}.a4d{top:0!important;right:0!important;width:44px;height:36px;display:flex;align-items:flex-start;justify-content:flex-end;padding:3px 6px!important;box-sizing:border-box;font-size:20px!important}',
+'#rkv .rkg .bn{padding-right:48px}',
+'#rkv .rt svg{width:min(88px,100%);height:auto;aspect-ratio:1}',
+'#rkv .rt input{height:34px}',
+/* editor: effect group tabs wrap ho, kate nahi */
+'#ed_groups,#ed_chips,#ed_params{flex-wrap:wrap!important}',
+'#ed_groups .btn,#ed_chips .btn{flex:1 1 auto;white-space:normal}',
+/* portrait tablet: rack zyada lamba, knob bade */
+'@media (orientation:portrait) and (min-width:700px){#rkv .rt svg{width:min(104px,100%)}}',
+/* chhoti screen (phone): har group poori chaudai me, tiles wrap */
+'@media (max-width:640px){#rkv .rkrow{flex-direction:column;min-height:0;flex:none}#rkv .rkg{flex:none}#rkv .rkg .gt{flex-wrap:wrap}#rkv .rt{flex:1 1 28%;min-width:96px}#rkv .rt svg{width:72px}#rkt .mt{width:100%;margin-left:0}#a4{padding:4px;align-items:flex-start}#a4 .sh{max-height:100%}#a4 .bk{flex:1 1 96px;min-width:96px}#a4 .bk svg{width:76px;height:76px}#a4 .btn{padding:10px}#a4 .pr input,#a4 .pr select{flex:1 1 100%}}',
+/* landscape phone / chhoti unchai: popup me jagah bachao */
+'@media (max-height:520px){#a4 .bk svg{width:64px;height:64px}#a4 .sh{gap:5px;padding:6px}#a4 .btn{padding:8px 12px}}'
+].join('');
+document.head.appendChild(c);
+})();
 </script>
 </body></html>
