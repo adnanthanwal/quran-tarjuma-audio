@@ -2827,6 +2827,7 @@ function loadGis() { return new Promise((res, rej) => { if (window.google && goo
 function getToken(interactive) {
   return new Promise(async (res, rej) => {
     if (tok && Date.now() < tokExp - 60000) return res(tok);
+    if (window.AndroidCloud) { window.__mxTok = (t, e) => { if (t) { tok = t; tokExp = Date.now() + 3300000; ls.set('mx_cloud_on', '1'); res(t); } else rej(new Error(e || 'sign-in nahi hua')); }; try { window.AndroidCloud.requestToken(!!interactive); } catch (e) { rej(e); } return; }
     try { await loadGis(); } catch (e) { return rej(e); }
     if (!tc) tc = google.accounts.oauth2.initTokenClient({ client_id: CID, scope: SCOPE, callback: () => { } });
     tc.callback = r => { if (r && r.access_token) { tok = r.access_token; tokExp = Date.now() + (r.expires_in || 3600) * 1000; ls.set('mx_cloud_on', '1'); res(tok); } else rej(new Error((r && (r.error_description || r.error)) || 'sign-in nahi hua')); };
@@ -2888,6 +2889,26 @@ mount(); setTimeout(mount, 800); setTimeout(mount, 2500);
 if (ls.get('mx_cloud_on')) setTimeout(async () => { try { await getToken(false); setBtn(); await pullSettings(); } catch (e) { } }, 1500);
 setInterval(() => { if (tok) pushSettings(false); }, 20000);
 document.addEventListener('visibilitychange', () => { if (document.hidden && tok) pushSettings(false); });
+})();
+</script>
+
+<script>
+/* Mixer Audacity 1.10: Android app (WebView) me file save: blob download -> native (Music/Mixer2026 / Downloads) */
+(function () {
+if (!window.AndroidSave) return;
+const send = async (blob, name) => {
+  try {
+    const id = 'f' + Date.now(), buf = new Uint8Array(await blob.arrayBuffer()), CH = 393216; // 384 KB -> ~512 KB base64
+    for (let i = 0; i < buf.length; i += CH) { let bin = ''; const sl = buf.subarray(i, Math.min(i + CH, buf.length)); for (let j = 0; j < sl.length; j += 8192) bin += String.fromCharCode.apply(null, sl.subarray(j, j + 8192)); window.AndroidSave.chunk(id, btoa(bin)); }
+    window.AndroidSave.end(id, name || 'mixer-file', blob.type || 'application/octet-stream');
+  } catch (e) { try { window.PRO && window.PRO.say('Save nahi hua: ' + e.message); } catch (x) { } }
+};
+const oc = HTMLAnchorElement.prototype.click;
+HTMLAnchorElement.prototype.click = function () {
+  if (this.download && /^blob:/.test(this.href)) { fetch(this.href).then(r => r.blob()).then(b => send(b, this.download)); return; }
+  return oc.apply(this, arguments);
+};
+document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[download]'); if (a && /^blob:/.test(a.href)) { e.preventDefault(); fetch(a.href).then(r => r.blob()).then(b => send(b, a.download)); } }, true);
 })();
 </script>
 </body></html>
