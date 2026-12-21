@@ -2773,6 +2773,7 @@ window.__proState = () => ({ tracks: U.P.tracks.length, ver: U.ver });
 (function () {
 const g = id => document.getElementById(id), rkv = g('rkv'); if (!rkv) return;
 const css = document.createElement('style'); css.id = 'fit18'; css.textContent = `
+#app #top .btn,#app #top button{font-size:11px!important;padding-left:5px!important;padding-right:5px!important;letter-spacing:0!important;white-space:nowrap}
 #app #top #rack{background:linear-gradient(#2f9ae8,#1769b0)!important;border-color:#7cc4ff!important;color:#fff!important;font-weight:700;letter-spacing:.4px}
 #rkv{overflow:hidden!important}
 #mmb{overflow:hidden!important;flex-wrap:wrap}#mmb .mi{padding:6px 9px!important;font-size:13px!important}
@@ -2806,6 +2807,87 @@ const css = document.createElement('style'); css.id = 'fit18'; css.textContent =
 `; document.head.appendChild(css);
 const nb = g('rack'); if (nb) { nb.textContent = 'NEW DESIGN'; nb.title = 'Naya Audacity-style design (ek screen me)'; const top = g('top'); if (top) top.insertBefore(nb, top.firstChild); }
 const back = g('rk_back'); if (back) back.textContent = '\u25C0 OLD DESIGN';
+})();
+</script>
+
+<script>
+/* ====== Mixer Audacity 1.9: GOOGLE SIGN-IN + DRIVE (appdata) — settings, pads, presets auto-sync; project backup/restore ====== */
+(function () {
+'use strict';
+const CID = '1017551023203-1u8ign6f3cv2ju5bps5at4aesg35tara.apps.googleusercontent.com';
+const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const NO = k => /^mx_cloud/.test(k) || k === 'mixpro_autosave_flag';
+const g = id => document.getElementById(id);
+let tok = null, tokExp = 0, tc = null, gisReady = false, syncing = false, lastHash = '', email = '';
+const ls = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { } }, del: k => { try { localStorage.removeItem(k); } catch (e) { } } };
+const say = t => { try { if (window.PRO && window.PRO.say) window.PRO.say(t); } catch (e) { } const b = g('cl_msg'); if (b) b.textContent = t; };
+const snap = () => { const o = {}; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (!NO(k)) o[k] = localStorage.getItem(k); } } catch (e) { } return o; };
+const hash = o => { const s = JSON.stringify(o); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return h + ':' + s.length; };
+function loadGis() { return new Promise((res, rej) => { if (window.google && google.accounts && google.accounts.oauth2) return res(); const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = () => res(); sc.onerror = () => rej(new Error('Google script load nahi hui (internet?)')); document.head.appendChild(sc); }); }
+function getToken(interactive) {
+  return new Promise(async (res, rej) => {
+    if (tok && Date.now() < tokExp - 60000) return res(tok);
+    try { await loadGis(); } catch (e) { return rej(e); }
+    if (!tc) tc = google.accounts.oauth2.initTokenClient({ client_id: CID, scope: SCOPE, callback: () => { } });
+    tc.callback = r => { if (r && r.access_token) { tok = r.access_token; tokExp = Date.now() + (r.expires_in || 3600) * 1000; ls.set('mx_cloud_on', '1'); res(tok); } else rej(new Error((r && (r.error_description || r.error)) || 'sign-in nahi hua')); };
+    tc.error_callback = e => rej(new Error(e && e.type ? e.type : 'sign-in band ho gaya'));
+    tc.requestAccessToken({ prompt: interactive ? (ls.get('mx_cloud_on') ? '' : 'consent') : '' });
+  });
+}
+async function api(path, opt) { const t = await getToken(false); opt = opt || {}; opt.headers = Object.assign({ Authorization: 'Bearer ' + t }, opt.headers || {}); const r = await fetch(path, opt); if (!r.ok) throw new Error('Drive ' + r.status); return r; }
+async function find(name) { const r = await api('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&q=' + encodeURIComponent("name='" + name + "'")); const j = await r.json(); return (j.files || [])[0] || null; }
+async function put(name, blob, mime) {
+  const f = await find(name);
+  if (f) { await api('https://www.googleapis.com/upload/drive/v3/files/' + f.id + '?uploadType=media', { method: 'PATCH', headers: { 'Content-Type': mime }, body: blob }); return; }
+  const b = '-----mx' + Date.now(), meta = JSON.stringify({ name, parents: ['appDataFolder'] });
+  const body = new Blob(['--' + b + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n--' + b + '\r\nContent-Type: ' + mime + '\r\n\r\n', blob, '\r\n--' + b + '--']);
+  await api('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body });
+}
+async function get(name) { const f = await find(name); if (!f) return null; const r = await api('https://www.googleapis.com/drive/v3/files/' + f.id + '?alt=media'); return r; }
+async function pushSettings(force) {
+  if (syncing) return; const o = snap(), h = hash(o); if (!force && h === lastHash) return; syncing = true;
+  try { const t = Date.now(); await put('mixer_settings.json', new Blob([JSON.stringify({ t, data: o })], { type: 'application/json' }), 'application/json'); lastHash = h; ls.set('mx_cloud_t', String(t)); setBtn(); say('Settings Drive me save ho gayi.'); }
+  catch (e) { say('Save nahi hua: ' + e.message); } finally { syncing = false; }
+}
+async function pullSettings() {
+  const r = await get('mixer_settings.json');
+  if (!r) { await pushSettings(true); return false; }
+  const j = await r.json(), mine = +ls.get('mx_cloud_t') || 0;
+  if (j.t > mine && j.data) {
+    if (sessionStorage.getItem('mx_cloud_rl') === String(j.t)) return false;
+    for (const k in j.data) ls.set(k, j.data[k]);
+    ls.set('mx_cloud_t', String(j.t)); sessionStorage.setItem('mx_cloud_rl', String(j.t));
+    say('Drive se settings aa gayi, page dobara khul raha hai...'); setTimeout(() => location.reload(), 700); return true;
+  }
+  lastHash = hash(snap()); return false;
+}
+let btns = [];
+function setBtn() { const on = !!tok; btns.forEach(b => { b.textContent = on ? '\u2601 SYNCED' : '\u2601 SIGN IN'; b.style.background = on ? 'linear-gradient(#2fae62,#17783f)' : 'linear-gradient(#f2f4f8,#c9d2de)'; b.style.color = on ? '#fff' : '#12202f'; }); }
+async function signIn() { try { say('Google sign-in...'); await getToken(true); setBtn(); try { const r = await api('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)'); email = (await r.json()).user.emailAddress; } catch (e) { } if (await pullSettings()) return; say('Signed in' + (email ? ' (' + email + ')' : '') + '. Settings auto-sync chalu.'); } catch (e) { say('Sign-in nahi hua: ' + e.message); } }
+function dlg() {
+  let d = g('cl_dlg'); if (d) d.remove();
+  d = document.createElement('div'); d.id = 'cl_dlg'; d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font:14px -apple-system,Segoe UI,sans-serif';
+  const b = (id, t) => '<button id="' + id + '" style="padding:12px;border-radius:8px;border:1px solid #4b6a8e;background:#223a56;color:#fff;font-size:15px;font-weight:600">' + t + '</button>';
+  d.innerHTML = '<div style="background:#14243a;color:#e6eef8;border:1px solid #3d5878;border-radius:12px;padding:16px;width:min(420px,92vw);display:flex;flex-direction:column;gap:10px"><b style="font-size:17px">\u2601 Google Drive</b><div style="font-size:13px;color:#9fb4cc">' + (tok ? 'Signed in' + (email ? ': ' + email : '') : 'Sign in nahi hai') + '</div>' + (tok ? b('cl_sync', 'SYNC SETTINGS NOW') + b('cl_sp', 'SAVE PROJECT (recording) TO DRIVE') + b('cl_lp', 'LOAD PROJECT FROM DRIVE') + b('cl_out', 'SIGN OUT') : b('cl_in', 'SIGN IN WITH GOOGLE')) + '<div id="cl_msg" style="min-height:18px;font-size:12px;color:#8fd3a8"></div>' + b('cl_x', 'CLOSE') + '</div>';
+  document.body.appendChild(d);
+  const on = (id, f) => { const e = g(id); if (e) e.onclick = f; };
+  on('cl_x', () => d.remove()); on('cl_in', async () => { await signIn(); if (tok) dlg(); });
+  on('cl_sync', () => pushSettings(true).then(pullSettings));
+  on('cl_out', () => { try { if (tok) google.accounts.oauth2.revoke(tok, () => { }); } catch (e) { } tok = null; ls.del('mx_cloud_on'); setBtn(); d.remove(); say('Signed out.'); });
+  on('cl_sp', async () => { try { const M = window.MixPro, U = window.PRO; const u8 = M.saveBytes(U.getP()); say('Upload ho raha hai (' + Math.round(u8.length / 1048576 * 10) / 10 + ' MB)...'); await put('project.mxp', new Blob([u8]), 'application/octet-stream'); say('Project Drive me save ho gaya.'); } catch (e) { say('Galti: ' + e.message); } });
+  on('cl_lp', async () => { try { const M = window.MixPro, U = window.PRO; say('Download ho raha hai...'); const r = await get('project.mxp'); if (!r) { say('Drive me project nahi mila.'); return; } const u8 = new Uint8Array(await r.arrayBuffer()); U.setP(M.loadBytes(u8)); U.ver++; U.rebuild(); say('Project wapas aa gaya.'); setTimeout(() => d.remove(), 900); } catch (e) { say('Galti: ' + e.message); } });
+}
+function mkBtn() { const b = document.createElement('button'); b.className = 'btn'; b.title = 'Google se sign in: settings + recording Drive me save'; b.onclick = dlg; b.style.cssText = 'font-weight:700;border:1px solid #7a8da6;border-radius:6px;padding:5px 9px;font-size:12px'; btns.push(b); return b; }
+function mount() {
+  const top = g('top'); if (top && !g('cl_b1')) { const b = mkBtn(); b.id = 'cl_b1'; top.insertBefore(b, top.children[1] || null); }
+  const rkt = g('rkt'); if (rkt && !g('cl_b2')) { const b = mkBtn(); b.id = 'cl_b2'; rkt.insertBefore(b, rkt.children[1] || null); }
+  setBtn();
+}
+mount(); setTimeout(mount, 800); setTimeout(mount, 2500);
+/* purana sign-in yaad ho to chup-chap wapas (agar browser rok de to button se karo) */
+if (ls.get('mx_cloud_on')) setTimeout(async () => { try { await getToken(false); setBtn(); await pullSettings(); } catch (e) { } }, 1500);
+setInterval(() => { if (tok) pushSettings(false); }, 20000);
+document.addEventListener('visibilitychange', () => { if (document.hidden && tok) pushSettings(false); });
 })();
 </script>
 </body></html>
