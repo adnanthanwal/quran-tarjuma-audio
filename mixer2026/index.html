@@ -2886,7 +2886,11 @@ function mount() {
 }
 mount(); setTimeout(mount, 800); setTimeout(mount, 2500);
 /* purana sign-in yaad ho to chup-chap wapas (agar browser rok de to button se karo) */
-if (ls.get('mx_cloud_on')) setTimeout(async () => { try { await getToken(false); setBtn(); await pullSettings(); } catch (e) { } }, 1500);
+if (window.AndroidCloud) { /* Quran1.4.45: inside the app the app's own Google Drive login is used - no separate sign-in */
+  ['cl_b1','cl_b2'].forEach(i => { const e = g(i); if (e) e.style.display = 'none'; });
+  const st = document.createElement('style'); st.textContent = '#cl_b1,#cl_b2{display:none!important}'; document.head.appendChild(st);
+  setTimeout(async () => { try { await getToken(!ls.get('mx_cloud_asked')); ls.set('mx_cloud_asked', '1'); setBtn(); await pullSettings(); } catch (e) { } }, 1200);
+} else if (ls.get('mx_cloud_on')) setTimeout(async () => { try { await getToken(false); setBtn(); await pullSettings(); } catch (e) { } }, 1500);
 setInterval(() => { if (tok) pushSettings(false); }, 20000);
 document.addEventListener('visibilitychange', () => { if (document.hidden && tok) pushSettings(false); });
 })();
